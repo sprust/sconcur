@@ -170,3 +170,14 @@ server does with a request event; see
 | A plain `Vec<u8>` field without the `bytes` attribute | compiles, but a string is refused for it: annotate the field |
 | An integer past `i64` | cannot arrive: PHP ints are 64-bit; on the way out `Value::uint` makes a float of it |
 | Two references to the same instance in one array | read twice; there is no sharing on the other side |
+
+## Regression checks
+
+`tests/feature/Connection/BoundaryReaderTest.php` exercises the zval reader directly:
+cyclic references, the depth limit, binary keys and a generated value corpus.
+`tests/feature/Features/Mongodb/Serialization/MongodbBoundaryCorpusTest.php` returns
+the corpus through a live MongoDB in synchronous and concurrent calls, checking
+scalar types, key order, BSON classes and their fields. No test-only export is needed.
+The corpus is `tests/impl/BoundaryValueCorpus.php`; its fixed seeds and case indexes
+appear in assertion failures, so a generated case can be reproduced. These checks
+run as part of `make test`.

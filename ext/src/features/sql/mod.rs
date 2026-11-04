@@ -225,7 +225,7 @@ impl SqlFeature {
             };
 
             tokio::spawn(async move {
-                run_transaction_query(session, sql, bindings, sender, producer_cancel, flow_cancel).await;
+                run_transaction_query(session, sql, bindings, sender, producer_cancel, flow_cancel, timeout_ms).await;
             });
         }
 
@@ -289,6 +289,7 @@ impl SqlFeature {
 
             with_timeout(
                 envelope.timeout_ms,
+                task.context(),
                 exec_on_pool(acquired.driver().clone(), params.sql, bindings),
             )
             .await
@@ -305,6 +306,7 @@ impl SqlFeature {
 
             with_timeout(
                 envelope.timeout_ms,
+                task.context(),
                 exec_on_transaction(session, params.sql, bindings),
             )
             .await
@@ -351,7 +353,11 @@ impl SqlFeature {
             }
         };
 
-        let handle = match begin_transaction(acquired.driver().clone(), &params).await {
+        let handle = match with_timeout(
+            envelope.timeout_ms,
+            task.context(),
+            begin_transaction(acquired.driver().clone(), &params),
+        ).await {
             Ok(handle) => handle,
             Err(error) => {
                 task.add_result(Result::error(message, self.errors.by_text(&format!("begin: {error}")))).await;
@@ -365,7 +371,7 @@ impl SqlFeature {
         let session = Arc::new(TransactionSession::new(transaction_id.clone(), handle, acquired));
 
         if !transactions().store(session.clone()) {
-            let _ = session.rollback().await;
+            let _ = with_timeout(envelope.timeout_ms, &CancellationToken::new(), session.rollback()).await;
 
             task.add_result(Result::error(
                 message,
@@ -380,6 +386,7 @@ impl SqlFeature {
             session: session.clone(),
             message: message_arc(task),
             start_time,
+            timeout_ms: envelope.timeout_ms,
         });
 
         // On flow stop: drop the holder, which rolls back (if not already
@@ -396,7 +403,7 @@ impl SqlFeature {
         );
 
         if let Err(error) = registered {
-            let _ = session.rollback().await;
+            let _ = with_timeout(envelope.timeout_ms, &CancellationToken::new(), session.rollback()).await;
 
             transactions().remove(&transaction_id);
 
@@ -444,11 +451,13 @@ impl SqlFeature {
             return;
         };
 
-        let outcome = if is_commit {
-            session.commit().await
-        } else {
-            session.rollback().await
-        };
+        let outcome = with_timeout(envelope.timeout_ms, task.context(), async {
+            if is_commit {
+                session.commit().await
+            } else {
+                session.rollback().await
+            }
+        }).await;
 
         transactions().remove(&params.transaction_id);
 
@@ -471,16 +480,64 @@ fn message_arc(task: &Task) -> Arc<crate::dto::Message> {
     task.message_arc()
 }
 
-async fn with_timeout<F, T>(timeout_ms: i64, future: F) -> std::result::Result<T, String>
+async fn with_timeout<F, T>(timeout_ms: i64, cancel: &CancellationToken, future: F) -> std::result::Result<T, String>
 where
     F: std::future::Future<Output = std::result::Result<T, String>>,
 {
-    if timeout_ms <= 0 {
-        return future.await;
+    let bounded = async {
+        if timeout_ms <= 0 {
+            return future.await;
+        }
+
+        match tokio::time::timeout(Duration::from_millis(timeout_ms as u64), future).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err("timeout".to_string()),
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("cancelled".to_string()),
+        outcome = bounded => outcome,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_deadline_drops_an_operation_that_never_answers() {
+        let cancel = CancellationToken::new();
+        let result = with_timeout(10, &cancel, std::future::pending::<std::result::Result<(), String>>()).await;
+
+        assert_eq!(result, Err("timeout".to_string()));
     }
 
-    match tokio::time::timeout(Duration::from_millis(timeout_ms as u64), future).await {
-        Ok(outcome) => outcome,
-        Err(_) => Err("timeout".to_string()),
+    #[tokio::test]
+    async fn cancellation_ends_an_operation_even_without_a_deadline() {
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            trigger.cancel();
+        });
+
+        let result = tokio::time::timeout(Duration::from_secs(1),
+            with_timeout(0, &cancel, std::future::pending::<std::result::Result<(), String>>())
+        ).await.expect("a cancelled operation must not hang");
+
+        assert_eq!(result, Err("cancelled".to_string()));
+    }
+
+    #[tokio::test]
+    async fn zero_leaves_a_live_operation_unbounded_and_preserves_its_result() {
+        let cancel = CancellationToken::new();
+        let result = with_timeout(0, &cancel, async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Ok(42)
+        }).await;
+
+        assert_eq!(result, Ok(42));
     }
 }

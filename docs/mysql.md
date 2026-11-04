@@ -211,20 +211,25 @@ try {
 | Parameter | Default | Purpose |
 |---|---|---|
 | `dsn` | — | driver connection string |
-| `timeoutMs` | 30000 | deadline for one exec; for a query — for the whole cursor lifetime |
+| `timeoutMs` | 30000 | deadline for each exec, begin, commit and rollback; for a query — across its streamed batches |
 | `maxOpenConns` | 0 → 32 | connection cap of the pool; `0` means the built-in 32, not "unlimited" |
 | `maxIdleConns` | = `maxOpenConns` | accepted and not applied: the driver has no cap on idle connections — it keeps them up to `maxOpenConns` and closes one that has been idle for 10 minutes. It is still part of the pool key, so two values mean two pools |
 | `connMaxLifetimeMs` | 0 (no limit) | how long a connection may be reused before the pool retires it |
 
-For a query `timeoutMs` covers every `next()` batch and the PHP-side consumption,
-so a slow `foreach` over a large result can hit it mid-iteration. It does not apply
-to `begin()`, nor to the lifetime of the transaction it opens, which lives until
-commit/rollback or a flow stop. `begin()` is bounded only by the pool's 30-second
-limit on getting a connection, opening one included (see
-[Connection pool and concurrency](#connection-pool-and-concurrency)); once it has
-one, a server that never answers the `START TRANSACTION` is not bounded from here.
-An `exec()` inside the transaction is bounded as usual; a `query()` on a
-transaction is not.
+`timeoutMs` applies to statements both outside and inside a transaction. A query's
+budget starts when its producer starts and spans its batches, including time blocked
+by a slow PHP reader; pulling another batch does not reset it. Once the producer has
+finished, reading rows it already buffered needs no database work and has no timer.
+`begin()` includes waiting for a pool slot, connecting and the server's answer.
+The transaction itself has no lifetime deadline: it lives until commit/rollback or
+a flow stop.
+
+Commit, rollback and the safety-net rollback on a flow stop each have their own
+`timeoutMs` budget. A failed explicit commit/rollback releases the transaction holder
+too; the transaction must not be reused. Cancelling a client future does not guarantee
+that the database stopped executing its statement, and the driver may still need to
+finish reading its reply before the connection can return to the pool. A commit that
+times out has an unknown outcome — the server may already have committed it.
 
 ## Connection pool and concurrency
 

@@ -70,6 +70,46 @@ fn mysql_is_textual(bindings: &[Binding]) -> bool {
     bindings.is_empty()
 }
 
+#[cfg(test)]
+mod query_deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn an_unresponsive_producer_delivers_a_query_timeout() {
+        let (sender, mut receiver) = mpsc::channel(1);
+
+        run_rows(
+            &sender, &CancellationToken::new(), &CancellationToken::new(), 10,
+            std::future::pending(),
+        ).await;
+
+        assert!(matches!(receiver.recv().await, Some(RowMessage::Error(error)) if error == "query timeout"));
+    }
+
+    #[tokio::test]
+    async fn a_flow_stop_releases_a_timeout_parked_on_a_full_row_buffer() {
+        let (sender, _receiver) = mpsc::channel(1);
+        assert!(sender.send(RowMessage::Columns(Vec::new())).await.is_ok());
+        let flow_cancel = CancellationToken::new();
+        let trigger = flow_cancel.clone();
+        let worker = tokio::spawn(async move {
+            run_rows(
+                &sender, &CancellationToken::new(), &flow_cancel, 10,
+                std::future::pending(),
+            ).await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!worker.is_finished(), "the timeout must wait for room to report the error");
+        trigger.cancel();
+
+        tokio::time::timeout(Duration::from_secs(1), worker).await
+            .expect("a flow stop must release the blocked error send")
+            .expect("the producer must not panic");
+    }
+}
+
 /// What a stacked SELECT is refused with, on either driver. A cursor describes
 /// one result set — one column list for the whole stream — so rows of a second
 /// one would reach PHP keyed by the first one's column names, which is silent
@@ -149,6 +189,23 @@ pub async fn run_query(
     flow_cancel: CancellationToken,
     timeout_ms: i64,
 ) {
+    run_rows(
+        &sender, &cancel, &flow_cancel, timeout_ms,
+        pump(driver, &sql, &bindings, &sender),
+    ).await;
+}
+
+/// The same lifetime for both query paths: a deadline covers the producer,
+/// including time blocked behind unread batches or the transaction's mutex.
+async fn run_rows<F>(
+    sender: &mpsc::Sender<RowMessage>,
+    cancel: &CancellationToken,
+    flow_cancel: &CancellationToken,
+    timeout_ms: i64,
+    producer: F,
+) where
+    F: std::future::Future<Output = ()>,
+{
     let deadline = async {
         if timeout_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(timeout_ms as u64)).await;
@@ -157,13 +214,23 @@ pub async fn run_query(
         }
     };
 
-    tokio::select! {
-        _ = cancel.cancelled() => {}
-        _ = flow_cancel.cancelled() => {}
-        _ = deadline => {
-            let _ = sender.send(RowMessage::Error("query timeout".to_string())).await;
+    // Drop the producer (and its transaction lock) before publishing the error.
+    let timed_out = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => false,
+        _ = flow_cancel.cancelled() => false,
+        _ = deadline => true,
+        _ = producer => false,
+    };
+
+    if timed_out {
+        // A full row buffer must not prevent a flow stop from releasing us.
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            _ = flow_cancel.cancelled() => {}
+            _ = sender.send(RowMessage::Error("query timeout".to_string())) => {}
         }
-        _ = pump(driver, &sql, &bindings, &sender) => {}
     }
 }
 
@@ -285,12 +352,12 @@ pub async fn run_transaction_query(
     sender: mpsc::Sender<RowMessage>,
     cancel: CancellationToken,
     flow_cancel: CancellationToken,
+    timeout_ms: i64,
 ) {
-    tokio::select! {
-        _ = cancel.cancelled() => {}
-        _ = flow_cancel.cancelled() => {}
-        _ = pump_transaction(&session, &sql, &bindings, &sender) => {}
-    }
+    run_rows(
+        &sender, &cancel, &flow_cancel, timeout_ms,
+        pump_transaction(&session, &sql, &bindings, &sender),
+    ).await;
 }
 
 async fn pump_transaction(

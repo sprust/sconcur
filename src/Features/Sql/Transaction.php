@@ -122,9 +122,17 @@ class Transaction
 
         $this->finished = true;
 
-        FeatureExecutor::exec(payload: $payload);
-
-        FeatureExecutor::next(taskKey: $this->transactionId);
+        try {
+            FeatureExecutor::exec(
+                payload: $payload,
+            );
+        } finally {
+            // A failed finalizer must release the holder too. On the synchronous
+            // path this also stops the separate flow that opened the transaction.
+            FeatureExecutor::next(
+                taskKey: $this->transactionId,
+            );
+        }
     }
 
     /**

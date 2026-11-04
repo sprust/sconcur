@@ -115,6 +115,7 @@ pub struct TransactionHolderState {
     pub session: Arc<TransactionSession>,
     pub message: Arc<Message>,
     pub start_time: Instant,
+    pub timeout_ms: i64,
 }
 
 impl StateContract for TransactionHolderState {
@@ -129,7 +130,13 @@ impl StateContract for TransactionHolderState {
             // The safety-net rollback, awaited now that close() can be: a
             // transaction left open until the connection drops would hold its
             // locks for as long as the pool keeps that connection alive.
-            let _ = self.session.rollback().await;
+            // Cleanup must have a budget of its own: the flow's token is
+            // already cancelled here, but rollback still needs a chance to run.
+            let _ = super::with_timeout(
+                self.timeout_ms,
+                &tokio_util::sync::CancellationToken::new(),
+                self.session.rollback(),
+            ).await;
         })
     }
 }
