@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace SConcur\Tests\Feature\Features\Mongodb\Collection\Operations\Insert;
 
 use MongoDB\BSON\UTCDateTime as DriverUTCDateTime;
-use SConcur\Bson\ObjectId;
-use SConcur\Bson\UTCDateTime;
+use SConcur\Features\Mongodb\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\UTCDateTime;
 use SConcur\Tests\Feature\Features\Mongodb\Collection\BaseMongodbAsyncTestCase;
 use SConcur\Tests\Impl\TestMongodbResolver;
 

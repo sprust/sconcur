@@ -7,7 +7,7 @@ namespace SConcur\Tests\Feature\Features\Mongodb\Collection;
 use MongoDB\Collection as DriverCollection;
 use SConcur\Features\Mongodb\Connection\Collection;
 use MongoDB\BSON\ObjectId as DriverObjectId;
-use SConcur\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\ObjectId;
 use SConcur\Tests\Feature\BaseAsyncTestCase;
 use SConcur\Tests\Impl\TestMongodbResolver;
 use Throwable;

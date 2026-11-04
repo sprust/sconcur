@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SConcur\Bson;
+namespace SConcur\Features\Mongodb\Bson;
 
 use JsonSerializable;
 

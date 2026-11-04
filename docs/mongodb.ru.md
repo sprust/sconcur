@@ -9,11 +9,14 @@ Rust). Каждая операция уходит в расширение и в�
 расширение) ждёт; внутри `WaitGroup` операции идут параллельно, и общее время
 ограничено самой медленной. Вне `WaitGroup` тот же API работает синхронно.
 
-> `SConcur\Bson\*` повторяет API `MongoDB\BSON\*` один в один — те же
+> `SConcur\Features\Mongodb\Bson\*` повторяет API `MongoDB\BSON\*` один в один — те же
 > конструкторы, геттеры, строковая и JSON-формы, — поэтому переход с нативного
 > драйвера сводится к правке `use`-строк. Никаких PHP-расширений, кроме
 > собственного расширения SConcur, фиче не нужно. Как объект-значение пересекает
 > границу и как добавить тип — в разделе [Конвертация объектов](#конвертация-объектов).
+
+При обновлении с версий до 0.18.2 замените импорты `SConcur\Bson\`
+на `SConcur\Features\Mongodb\Bson\`. Старое пространство имён больше не предоставляется.
 
 ## Быстрый старт
 
@@ -25,7 +28,7 @@ $collection = new Client('mongodb://localhost:27017')
     ->selectCollection('users');
 
 $result = $collection->insertOne(['name' => 'Ann', 'age' => 30]);
-echo $result->insertedId; // SConcur\Bson\ObjectId
+echo $result->insertedId; // SConcur\Features\Mongodb\Bson\ObjectId
 
 $user = $collection->findOne(['name' => 'Ann']);
 
@@ -58,11 +61,11 @@ $collection = $database->selectCollection('users');
 
 Документ — это PHP-массив; вложенные документы и массивы тоже массивы.
 BSON-значения, которых PHP-массив выразить не может, — это объекты из
-`SConcur\Bson\`:
+`SConcur\Features\Mongodb\Bson\`:
 
 ```php
-use SConcur\Bson\ObjectId;
-use SConcur\Bson\UTCDateTime;
+use SConcur\Features\Mongodb\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\UTCDateTime;
 
 $collection->insertOne([
     '_id'       => new ObjectId(),
@@ -72,8 +75,8 @@ $collection->insertOne([
 ]);
 
 $document = $collection->findOne(['name' => 'Ann']);
-$document['_id'];       // SConcur\Bson\ObjectId
-$document['createdAt']; // SConcur\Bson\UTCDateTime
+$document['_id'];       // SConcur\Features\Mongodb\Bson\ObjectId
+$document['createdAt']; // SConcur\Features\Mongodb\Bson\UTCDateTime
 $document['tags'];      // ['a', 'b']
 ```
 
@@ -81,15 +84,15 @@ $document['tags'];      // ['a', 'b']
 |---|---|
 | double, string, bool, null, int32 | нативные скаляры |
 | document, array | `array` |
-| int64 | `SConcur\Bson\Int64` |
-| objectId | `SConcur\Bson\ObjectId` |
-| date | `SConcur\Bson\UTCDateTime` |
-| binary | `SConcur\Bson\Binary` |
-| regex | `SConcur\Bson\Regex` |
-| timestamp | `SConcur\Bson\Timestamp` |
-| decimal128 | `SConcur\Bson\Decimal128` |
-| javascript | `SConcur\Bson\Javascript` |
-| minKey / maxKey | `SConcur\Bson\MinKey` / `MaxKey` |
+| int64 | `SConcur\Features\Mongodb\Bson\Int64` |
+| objectId | `SConcur\Features\Mongodb\Bson\ObjectId` |
+| date | `SConcur\Features\Mongodb\Bson\UTCDateTime` |
+| binary | `SConcur\Features\Mongodb\Bson\Binary` |
+| regex | `SConcur\Features\Mongodb\Bson\Regex` |
+| timestamp | `SConcur\Features\Mongodb\Bson\Timestamp` |
+| decimal128 | `SConcur\Features\Mongodb\Bson\Decimal128` |
+| javascript | `SConcur\Features\Mongodb\Bson\Javascript` |
+| minKey / maxKey | `SConcur\Features\Mongodb\Bson\MinKey` / `MaxKey` |
 
 Пустой документ читается пустым массивом — у PHP один тип и для `{}`, и для `[]`,
 так что различить их можно только по содержимому. Запись такого массива обратно
@@ -304,14 +307,14 @@ $waitGroup->waitAll();
 ## Конвертация объектов
 
 Значения, которых PHP-массив выразить не может, пересекают границу объектами
-`SConcur\Bson\*`; механизм и его требования (публичные свойства, `readonly`,
-конструктор на выходе не вызывается, короткое имя класса) — в
+`SConcur\Features\Mongodb\Bson\*`; механизм и его требования (публичные свойства, `readonly`,
+конструктор на выходе не вызывается) — в
 [Значения через границу](value-conversion.ru.md#классы-значения). Две ветки MongoDB —
 `bson_from_object` в `ext/src/features/mongodb/serializer/from_value.rs`, читающая
 свойства функциями `property_*`, которые падают на отсутствующем или не того типа
 свойстве, и `bson_value` в `serializer/to_value.rs`.
 
-Новый тип — класс в `src/Bson/`, точно повторяющий двойника из `MongoDB\BSON\*`
+Новый тип — класс в `src/Features/Mongodb/Bson/`, точно повторяющий двойника из `MongoDB\BSON\*`
 (конструктор, геттеры, `__toString()`, `jsonSerialize()`), плюс ветка в каждом
 файле; расширяются юнит-тесты сериализатора на обе ветки,
 `tests/feature/Features/Mongodb/Bson/BsonDriverParityTest.php` (против двойника из

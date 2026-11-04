@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SConcur\Bson\Exceptions;
+namespace SConcur\Features\Mongodb\Bson\Exceptions;
 
 use InvalidArgumentException;
 

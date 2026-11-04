@@ -9,11 +9,14 @@ the coroutine (a PHP fiber the scheduler suspends while the extension works) wai
 inside a `WaitGroup` operations run in parallel and the total time is bounded by the
 slowest one. Outside a `WaitGroup` the same API works synchronously.
 
-> `SConcur\Bson\*` reproduces the `MongoDB\BSON\*` API one for one — the same
+> `SConcur\Features\Mongodb\Bson\*` reproduces the `MongoDB\BSON\*` API one for one — the same
 > constructors, getters, string and JSON forms — so moving an application from the
 > native driver is a change of `use` lines. The feature needs no PHP extension
 > beyond SConcur's own. How a value object crosses, and how to add a type, is in
 > [Object conversion](#object-conversion).
+
+When upgrading from versions before 0.18.2, replace `SConcur\Bson\` imports
+with `SConcur\Features\Mongodb\Bson\`. The old namespace is no longer provided.
 
 ## Quick start
 
@@ -25,7 +28,7 @@ $collection = new Client('mongodb://localhost:27017')
     ->selectCollection('users');
 
 $result = $collection->insertOne(['name' => 'Ann', 'age' => 30]);
-echo $result->insertedId; // SConcur\Bson\ObjectId
+echo $result->insertedId; // SConcur\Features\Mongodb\Bson\ObjectId
 
 $user = $collection->findOne(['name' => 'Ann']);
 
@@ -57,11 +60,11 @@ cheap.
 ## Documents and BSON types
 
 A document is a PHP array; nested documents and arrays are arrays too. BSON values
-that a PHP array cannot express are objects from `SConcur\Bson\`:
+that a PHP array cannot express are objects from `SConcur\Features\Mongodb\Bson\`:
 
 ```php
-use SConcur\Bson\ObjectId;
-use SConcur\Bson\UTCDateTime;
+use SConcur\Features\Mongodb\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\UTCDateTime;
 
 $collection->insertOne([
     '_id'       => new ObjectId(),
@@ -71,8 +74,8 @@ $collection->insertOne([
 ]);
 
 $document = $collection->findOne(['name' => 'Ann']);
-$document['_id'];       // SConcur\Bson\ObjectId
-$document['createdAt']; // SConcur\Bson\UTCDateTime
+$document['_id'];       // SConcur\Features\Mongodb\Bson\ObjectId
+$document['createdAt']; // SConcur\Features\Mongodb\Bson\UTCDateTime
 $document['tags'];      // ['a', 'b']
 ```
 
@@ -80,15 +83,15 @@ $document['tags'];      // ['a', 'b']
 |---|---|
 | double, string, bool, null, int32 | native scalars |
 | document, array | `array` |
-| int64 | `SConcur\Bson\Int64` |
-| objectId | `SConcur\Bson\ObjectId` |
-| date | `SConcur\Bson\UTCDateTime` |
-| binary | `SConcur\Bson\Binary` |
-| regex | `SConcur\Bson\Regex` |
-| timestamp | `SConcur\Bson\Timestamp` |
-| decimal128 | `SConcur\Bson\Decimal128` |
-| javascript | `SConcur\Bson\Javascript` |
-| minKey / maxKey | `SConcur\Bson\MinKey` / `MaxKey` |
+| int64 | `SConcur\Features\Mongodb\Bson\Int64` |
+| objectId | `SConcur\Features\Mongodb\Bson\ObjectId` |
+| date | `SConcur\Features\Mongodb\Bson\UTCDateTime` |
+| binary | `SConcur\Features\Mongodb\Bson\Binary` |
+| regex | `SConcur\Features\Mongodb\Bson\Regex` |
+| timestamp | `SConcur\Features\Mongodb\Bson\Timestamp` |
+| decimal128 | `SConcur\Features\Mongodb\Bson\Decimal128` |
+| javascript | `SConcur\Features\Mongodb\Bson\Javascript` |
+| minKey / maxKey | `SConcur\Features\Mongodb\Bson\MinKey` / `MaxKey` |
 
 An empty document reads back as an empty array — PHP has one type for `{}` and
 `[]`, so the two are told apart only by what is inside them. Writing that array
@@ -302,15 +305,15 @@ driver still wins) is in the [benchmarks](benchmarks.md#mongodb).
 
 ## Object conversion
 
-Values a PHP array cannot express cross as `SConcur\Bson\*` objects; the mechanism
+Values a PHP array cannot express cross as `SConcur\Features\Mongodb\Bson\*` objects; the mechanism
 and its constraints (public properties, `readonly`, no constructor call on the way
-out, a short class name) are in
+out) are in
 [Values across the boundary](value-conversion.md#value-classes). MongoDB's two arms
 are `bson_from_object` in `ext/src/features/mongodb/serializer/from_value.rs`, which
 reads properties with the `property_*` helpers that fail on a missing or mistyped
 property, and `bson_value` in `serializer/to_value.rs`.
 
-A new type is a class in `src/Bson/` mirroring its `MongoDB\BSON\*` counterpart
+A new type is a class in `src/Features/Mongodb/Bson/` mirroring its `MongoDB\BSON\*` counterpart
 exactly (constructor, getters, `__toString()`, `jsonSerialize()`) plus an arm in
 each; extend the serializer's unit tests on both arms,
 `tests/feature/Features/Mongodb/Bson/BsonDriverParityTest.php` (against the

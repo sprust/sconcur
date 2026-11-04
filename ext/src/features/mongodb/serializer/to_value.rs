@@ -2,7 +2,7 @@
 //!
 //! A document becomes an associative array and a BSON value PHP has no scalar
 //! for — an id, a date, a decimal — becomes an instance of the matching
-//! `SConcur\Bson\*` class, with its declared properties written in place. The
+//! `SConcur\Features\Mongodb\Bson\*` class, with its declared properties written in place. The
 //! class constants and the property names are the contract the PHP classes are
 //! read with, so a change here is a change on the PHP side too.
 

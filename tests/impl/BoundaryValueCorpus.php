@@ -6,11 +6,11 @@ namespace SConcur\Tests\Impl;
 
 use Random\Engine\Xoshiro256StarStar;
 use Random\Randomizer;
-use SConcur\Bson\Binary;
-use SConcur\Bson\Decimal128;
-use SConcur\Bson\Int64;
-use SConcur\Bson\ObjectId;
-use SConcur\Bson\UTCDateTime;
+use SConcur\Features\Mongodb\Bson\Binary;
+use SConcur\Features\Mongodb\Bson\Decimal128;
+use SConcur\Features\Mongodb\Bson\Int64;
+use SConcur\Features\Mongodb\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\UTCDateTime;
 use stdClass;
 
 /** Reproducible input for both the zval reader and the result builder. */

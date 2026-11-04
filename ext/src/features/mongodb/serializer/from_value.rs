@@ -2,7 +2,7 @@
 //!
 //! The document arrives as the `crate::dto::Value` tree the push export read
 //! off the PHP array: a PHP array is a `Map` or a `List`, a scalar is itself,
-//! a `stdClass` is already a `Map`, and a `SConcur\Bson\*` value object is an
+//! a `stdClass` is already a `Map`, and a `SConcur\Features\Mongodb\Bson\*` value object is an
 //! `Object` whose class names the BSON type and whose public properties carry
 //! its parts. The walk is a plain recursion over that tree: there is no
 //! envelope to recognise and nothing to count, because a value object that
@@ -93,7 +93,7 @@ fn document_from_entries(entries: &[(Key, Value)]) -> Result<Document, Error> {
     Ok(document)
 }
 
-/// The BSON value a `SConcur\Bson\*` object names. The property names are the
+/// The BSON value a `SConcur\Features\Mongodb\Bson\*` object names. The property names are the
 /// declared public properties of the PHP classes, the same ones to_value.rs
 /// writes.
 fn bson_from_object(object: &Object) -> Result<Bson, Error> {

@@ -110,7 +110,7 @@ echo "готово за {$seconds} c" . PHP_EOL;
 | `sleep()`, `usleep()` | `Sleeper::sleep()`, `Sleeper::usleep()` | пауза на секунды или микросекунды |
 | `PDO` / `mysqli` (MySQL) | `Features\Mysql\Connection` | запросы, транзакции, стриминг SELECT; пул соединений в расширении |
 | `PDO` (PostgreSQL) | `Features\Pgsql\Connection` | та же SQL-фича на драйвере sqlx `postgres` |
-| `mongodb/mongodb`, `ext-mongodb` | `Features\Mongodb\Connection\*` | CRUD, агрегации, курсоры; BSON-значения — `SConcur\Bson\*` |
+| `mongodb/mongodb`, `ext-mongodb` | `Features\Mongodb\Connection\*` | CRUD, агрегации, курсоры; BSON-значения — `SConcur\Features\Mongodb\Bson\*` |
 | `curl`, `file_get_contents`, Guzzle | `Features\HttpClient\HttpClient` (PSR-18) | стриминг ответа, скачивание в файл внутри расширения |
 | `fsockopen`, `stream_socket_client` | `Features\SocketClient\SocketClient` | TCP с length-prefix кадрами |
 | WS-клиент (библиотека) | `Features\WsClient\WsClient` | обмен text/binary сообщениями |

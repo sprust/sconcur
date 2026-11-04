@@ -192,7 +192,7 @@ feature's doc. Key PHP classes not covered there:
   or sync path from `State::getCurrentFlow()`, which counts a call as async only
   when it runs on a fiber registered to a flow, and otherwise gives it a fresh
   flow key on the synchronous path.
-- `Bson/` — the BSON value objects (`ObjectId`, `UTCDateTime`, `Binary`, …) the
+- `Features/Mongodb/Bson/` — the BSON value objects (`ObjectId`, `UTCDateTime`, `Binary`, …) the
   MongoDB feature hands out, mirroring `MongoDB\BSON\*` so an application moves
   over by changing `use` lines. They cross the boundary as what they are: the core
   reads an instance's public properties on the way in

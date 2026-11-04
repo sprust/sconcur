@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace SConcur\Features\Mongodb\Results;
 
-use SConcur\Bson\Int64;
-use SConcur\Bson\ObjectId;
+use SConcur\Features\Mongodb\Bson\Int64;
+use SConcur\Features\Mongodb\Bson\ObjectId;
 
 readonly class BulkWriteResult
 {

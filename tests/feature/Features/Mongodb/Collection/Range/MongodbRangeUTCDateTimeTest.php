@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Tests\Feature\Features\Mongodb\Collection\Range;
 
 use DateMalformedStringException;
-use SConcur\Bson\UTCDateTime;
+use SConcur\Features\Mongodb\Bson\UTCDateTime;
 use SConcur\Tests\Feature\Features\Mongodb\Collection\BaseMongodbRangeTestCase;
 use SConcur\Tests\Impl\TestMongodbResolver;
 

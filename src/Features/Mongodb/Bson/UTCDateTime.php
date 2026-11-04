@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace SConcur\Bson;
+namespace SConcur\Features\Mongodb\Bson;
 
 use DateTime;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use JsonSerializable;
-use SConcur\Bson\Exceptions\InvalidBsonValueException;
+use SConcur\Features\Mongodb\Bson\Exceptions\InvalidBsonValueException;
 use Stringable;
 
 /**

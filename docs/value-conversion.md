@@ -115,7 +115,7 @@ one is a change to `ext/sconcur.c` in the same commit.
 ## Value classes
 
 A PHP class whose instances cross the boundary as `Value::Object` is a value
-class. The MongoDB feature's `SConcur\Bson\*` are the ones that exist today
+class. The MongoDB feature's `SConcur\Features\Mongodb\Bson\*` are the ones that exist today
 (see [mongodb](mongodb.md#object-conversion)); the mechanism is feature-neutral.
 Two constraints come from the mechanism:
 
@@ -127,7 +127,8 @@ Two constraints come from the mechanism:
   side (the MongoDB converter's `property_*` helpers fail on a missing or
   mistyped property instead of substituting a zero).
 
-Keep the class name short: it travels with every value.
+An input object's full class name is copied into the value tree. On the way out,
+the feature supplies a static class name and the glue caches the PHP class lookup.
 
 ## Adding a value class
 

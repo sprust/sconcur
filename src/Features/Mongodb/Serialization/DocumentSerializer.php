@@ -10,7 +10,7 @@ use SConcur\Features\Mongodb\Exceptions\UnexpectedMongodbResponseFormatException
  * Documents cross to the extension as the PHP arrays they are and come back as
  * the arrays the core builds, so nothing here depends on ext-mongodb and nothing
  * is serialized: the core reads a document off the array inside the push call and
- * creates the SConcur\Bson\* instances itself inside the wait call. What is left
+ * creates the SConcur\Features\Mongodb\Bson\* instances itself inside the wait call. What is left
  * here is saying what a result is when it is not a document.
  */
 class DocumentSerializer

@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn a_value_field_keeps_an_object_with_its_class() {
-        let object = Value::object("SConcur\\Bson\\ObjectId", vec![("oid", "abc".into())]);
+        let object = Value::object("SConcur\\Features\\Mongodb\\Bson\\ObjectId", vec![("oid", "abc".into())]);
         let value: Value = Map::new().set("b", vec![object.clone()]).into();
 
         let params: Params = value.decode().expect("decodes");
@@ -892,7 +892,7 @@ mod tests {
             oid: String,
         }
 
-        let value = Value::object("SConcur\\Bson\\ObjectId", vec![("oid", "abc".into())]);
+        let value = Value::object("SConcur\\Features\\Mongodb\\Bson\\ObjectId", vec![("oid", "abc".into())]);
         let id: Id = value.decode().expect("decodes");
 
         assert_eq!(id.oid, "abc");
