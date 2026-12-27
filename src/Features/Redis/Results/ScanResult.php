@@ -171,13 +171,16 @@ class ScanResult implements Iterator
 
         try {
             $result = FeatureExecutor::next(taskKey: $this->taskKey);
+            $this->setResult($result);
         } catch (TaskErrorException | TaskExecutionException $exception) {
             $this->isFinished = true;
 
             throw RedisFailure::from($exception);
-        }
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
 
-        $this->setResult($result);
+            throw $exception;
+        }
     }
 
     protected function setResult(TaskResultDto $result): void

@@ -306,6 +306,36 @@ impl Drop for ActiveRequestGuard {
     }
 }
 
+/// Keeps `ActiveRequestGuard` and the `maxConcurrency` permit alive for the
+/// entire response body lifetime (including chunked/SSE streamed responses), so
+/// `idle_expired` never severs an active stream and `maxConcurrency` is enforced
+/// until the stream actually finishes.
+struct GuardedBody {
+    inner: ResponseBody,
+    _active_guard: ActiveRequestGuard,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl hyper::body::Body for GuardedBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// What one connection needs from the server it belongs to, shared by all of them.
 #[derive(Clone)]
 struct ConnectionContext {
@@ -453,11 +483,11 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
             active.fetch_add(1, Ordering::AcqRel);
             notify.notify_one();
 
-            let _active_guard = ActiveRequestGuard { active, notify };
+            let active_guard = ActiveRequestGuard { active, notify };
 
             // Bounded by force_close and handler_timeout so queued requests
             // return 503 instead of being killed silently by idle_expired.
-            let _permit = match &context.slots {
+            let permit = match &context.slots {
                 Some(slots) => {
                     let acquired = tokio::select! {
                         _ = context.force_close.cancelled() => None,
@@ -504,6 +534,14 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
                     .headers_mut()
                     .insert(hyper::header::CONNECTION, hyper::header::HeaderValue::from_static("close"));
             }
+
+            let response = response.map(|body| {
+                BodyExt::boxed(GuardedBody {
+                    inner: body,
+                    _active_guard: active_guard,
+                    _permit: permit,
+                })
+            });
 
             Ok::<_, std::convert::Infallible>(response)
         }
@@ -1070,5 +1108,43 @@ mod tests {
         let err = stream.write_all(&big).await.expect_err("expected write timeout");
 
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn guarded_body_keeps_active_count_and_permit_until_dropped() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let notify = Arc::new(Notify::new());
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = slots.clone().acquire_owned().await.unwrap();
+
+        let chunks: Vec<Result<hyper::body::Frame<Bytes>, std::convert::Infallible>> = vec![
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"chunk-1"))),
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"chunk-2"))),
+        ];
+        let mut body = GuardedBody {
+            inner: BodyExt::boxed(StreamBody::new(futures_util::stream::iter(chunks))),
+            _active_guard: ActiveRequestGuard {
+                active: Arc::clone(&active),
+                notify: Arc::clone(&notify),
+            },
+            _permit: Some(permit),
+        };
+
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        assert_eq!(slots.available_permits(), 0);
+
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"chunk-1"));
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        assert_eq!(slots.available_permits(), 0);
+
+        let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(second, Bytes::from_static(b"chunk-2"));
+        assert!(body.frame().await.is_none());
+
+        drop(body);
+
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert_eq!(slots.available_permits(), 1);
     }
 }

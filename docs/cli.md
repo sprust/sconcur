@@ -37,8 +37,9 @@ vendor/bin/sconcur-load ./ext/sconcur.so  # or an exact file path
   from `ext/build.sh`.
 - If the path is an existing directory, the file is saved as
   `<directory>/sconcur.so`; otherwise the argument is treated as a full file path.
-- The destination directory must exist. Write permissions are checked up-front:
-  an existing file must be overwritable, otherwise the directory must be writable.
+- The destination directory must exist and be writable (a temporary sibling file
+  is created next to the target before atomic rename); if the target file already
+  exists, it must also be writable.
 - Downloads `sconcur.so.sha256` from the same release and verifies both
   `Content-Length` and the SHA-256 digest before atomically renaming a unique
   temporary file into place (pass `--skip-checksum` only for older releases without
