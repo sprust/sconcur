@@ -1214,6 +1214,11 @@ class Scheduler
         foreach ($spawned as $coroutine) {
             unset($this->coroutines[$coroutine->id]);
 
+            $this->dropDeadline($coroutine->id);
+            $this->purgeSwitchedCoroutine($coroutine->id);
+
+            unset($this->lastSwitchNs[$coroutine->id]);
+
             if ($coroutine->fiber->isSuspended()) {
                 try {
                     $suspendValue = $coroutine->fiber->throw(new FlowStoppedException(message: 'Flow stopped'));

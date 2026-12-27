@@ -11,6 +11,7 @@ use RuntimeException;
 use SConcur\Exceptions\CallbackExecutionException;
 use SConcur\Exceptions\CoroutineTimeoutException;
 use SConcur\Exceptions\FlowStoppedException;
+use SConcur\Exceptions\InvalidMaxConcurrencyException;
 use SConcur\Flow\CurrentFlow;
 use SConcur\Scheduler\Coroutine;
 use SConcur\Scheduler\Scheduler;
@@ -70,6 +71,12 @@ class WaitGroup
      */
     protected function __construct(protected int $maxConcurrency = 0)
     {
+        if ($maxConcurrency < 0) {
+            throw new InvalidMaxConcurrencyException(
+                sprintf('WaitGroup maxConcurrency must be >= 0, got %d', $maxConcurrency),
+            );
+        }
+
         ++static::$counter;
 
         $this->flowKey = (string) static::$counter;
@@ -127,6 +134,8 @@ class WaitGroup
             // frees and the scheduler calls fillSlots(). The timeout travels with it
             // rather than being turned into a deadline here — a callback that waited
             // out a slot would otherwise be born already expired.
+            State::retainContext($parentContextFiberId);
+
             $this->pending[$callbackKey] = [
                 'callback'             => $callback,
                 'parentContextFiberId' => $parentContextFiberId,
@@ -170,6 +179,8 @@ class WaitGroup
                 $this->markFailure($exception);
 
                 return;
+            } finally {
+                State::releaseContext($queued['parentContextFiberId']);
             }
         }
     }
@@ -255,11 +266,16 @@ class WaitGroup
     public function stop(): void
     {
         $members = $this->members;
+        $pending = $this->pending;
 
         $this->members = [];
         $this->ready   = [];
         $this->pending = [];
         $this->failure = null;
+
+        foreach ($pending as $queued) {
+            State::releaseContext($queued['parentContextFiberId']);
+        }
 
         Scheduler::get()->clearGroupWaiter($this->flowKey);
 

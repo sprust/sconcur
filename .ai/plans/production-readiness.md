@@ -15,11 +15,11 @@
 
 ## Блок 2 — Ядро PHP runtime: `State`, `Scheduler`, `WaitGroup`
 
-- [ ] `src/State.php`, `src/Scheduler/Scheduler.php`, `src/WaitGroup.php`: перевести хранение контекста корутин с `spl_object_id(Fiber)` как ключа узла на монотонный `contextId` с подсчётом дочерних узлов (устранение межзапросной утечки контекста и бесконечного цикла при переиспользовании `Fiber` в `FiberPool`); для незарегистрированных фибр использовать `WeakMap` без утечек.
-- [ ] `src/State.php`: убрать линейный скан `$fiberFlows` в `deleteFlow()` ($O(N^2)$ при завершении `WaitGroup`).
-- [ ] `src/Scheduler/Scheduler.php`: в `unwindSpawned()` чистить дедлайны (`dropDeadline`), очередь переключений (`purgeSwitchedCoroutine`) и `$lastSwitchNs` перед возвратом фибры в `FiberPool`.
-- [ ] `src/WaitGroup.php`: отклонять отрицательный `maxConcurrency` в конструкторе (`InvalidArgumentException` / кастомное исключение `SConcur\Exceptions\*`).
-- [ ] Добавить feature-тесты на изоляцию контекста при переиспользовании `FiberPool`, отсутствие цикла предков, очистку дедлайнов в `unwindSpawned()` и валидацию `maxConcurrency`.
+- [x] `src/State.php`, `src/Scheduler/Scheduler.php`, `src/WaitGroup.php`: перевести хранение контекста корутин с `spl_object_id(Fiber)` как ключа узла на монотонный `contextId` с подсчётом дочерних узлов (устранение межзапросной утечки контекста и бесконечного цикла при переиспользовании `Fiber` в `FiberPool`); для незарегистрированных фибр использовать `WeakMap` без утечек.
+- [x] `src/State.php`: убрать линейный скан `$fiberFlows` в `deleteFlow()` ($O(N^2)$ при завершении `WaitGroup`).
+- [x] `src/Scheduler/Scheduler.php`: в `unwindSpawned()` чистить дедлайны (`dropDeadline`), очередь переключений (`purgeSwitchedCoroutine`) и `$lastSwitchNs` перед возвратом фибры в `FiberPool`.
+- [x] `src/WaitGroup.php`: отклонять отрицательный `maxConcurrency` в конструкторе (`InvalidArgumentException` / кастомное исключение `SConcur\Exceptions\*`).
+- [x] Добавить feature-тесты на изоляцию контекста при переиспользовании `FiberPool`, отсутствие цикла предков, очистку дедлайнов в `unwindSpawned()` и валидацию `maxConcurrency`.
 
 ## Блок 3 — Укрепление HTTP-сервера (Rust + PHP)
 

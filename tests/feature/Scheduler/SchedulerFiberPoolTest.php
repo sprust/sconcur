@@ -280,6 +280,48 @@ class SchedulerFiberPoolTest extends BaseTestCase
         $this->assertNoTasksCount();
     }
 
+    public function testShutdownClearsDeadlineBeforeRecyclingFiber(): void
+    {
+        $firstFiberId  = 0;
+        $secondFiberId = 0;
+        $secondResult  = 'unset';
+
+        Scheduler::get()->spawn(
+            callback: static function () use (&$firstFiberId): void {
+                $firstFiberId = self::currentFiberId();
+
+                Sleeper::sleep(seconds: 30);
+            },
+            timeoutMs: 25,
+        );
+
+        Scheduler::get()->shutdown();
+
+        // The recycled fiber must not inherit the unwound coroutine's 25 ms deadline.
+        Scheduler::get()->spawn(
+            callback: static function () use (&$secondFiberId, &$secondResult): void {
+                $secondFiberId = self::currentFiberId();
+
+                Sleeper::usleep(microseconds: 60_000);
+
+                $secondResult = 'completed';
+            },
+        );
+
+        $pump = WaitGroup::create();
+
+        $pump->add(static function (): void {
+            Sleeper::usleep(microseconds: 100_000);
+        });
+
+        $pump->waitAll();
+
+        self::assertSame($firstFiberId, $secondFiberId);
+        self::assertSame('completed', $secondResult);
+
+        $this->assertNoTasksCount();
+    }
+
     protected static function currentFiberId(): int
     {
         $currentFiber = Fiber::getCurrent();
