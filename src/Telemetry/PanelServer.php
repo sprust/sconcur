@@ -9,6 +9,7 @@ use SConcur\Telemetry\Dto\Aggregate;
 use SConcur\Telemetry\Render\HtmlRenderer;
 use SConcur\Telemetry\Render\JsonRenderer;
 use SConcur\Telemetry\Render\PrometheusRenderer;
+use SensitiveParameter;
 
 /**
  * The telemetry panel's serve side: a non-blocking HTTP/1.1 + SSE server that
@@ -31,6 +32,8 @@ class PanelServer
 
     protected const int MAX_CLIENT_BUFFER_BYTES = 1_048_576;
 
+    protected const int DEFAULT_CLIENT_READ_TIMEOUT_SECONDS = 5;
+
     /** @var null|resource the TCP listener, or null until start() */
     protected $listener = null;
 
@@ -39,6 +42,9 @@ class PanelServer
 
     /** @var array<int, resource> client id => stream */
     protected array $clients = [];
+
+    /** @var array<int, int> client id => monotonic hrtime(true) when accepted */
+    protected array $acceptedAtNs = [];
 
     /** @var array<int, string> client id => unparsed request buffer */
     protected array $inputs = [];
@@ -66,6 +72,7 @@ class PanelServer
      */
     public function __construct(
         protected readonly int $port,
+        #[SensitiveParameter]
         protected readonly string $token,
         protected readonly string $name,
         protected readonly Store $store,
@@ -73,6 +80,8 @@ class PanelServer
         protected readonly MasterMetrics $masterMetrics,
         protected readonly WatchdogCounters $watchdogCounters,
         protected readonly ?Closure $logError = null,
+        protected readonly string $host = '127.0.0.1',
+        protected readonly float $clientReadTimeoutSeconds = self::DEFAULT_CLIENT_READ_TIMEOUT_SECONDS,
     ) {
         $this->jsonRenderer       = new JsonRenderer();
         $this->prometheusRenderer = new PrometheusRenderer();
@@ -85,10 +94,13 @@ class PanelServer
      */
     public function start(): bool
     {
-        $listener = @stream_socket_server('tcp://0.0.0.0:' . $this->port, $errno, $errstr);
+        $bindHost = str_contains($this->host, ':') && !str_starts_with($this->host, '[')
+            ? '[' . $this->host . ']'
+            : $this->host;
+        $listener = @stream_socket_server('tcp://' . $bindHost . ':' . $this->port, $errno, $errstr);
 
         if ($listener === false) {
-            $this->log(sprintf('telemetry panel bind :%d failed: %s', $this->port, $errstr));
+            $this->log(sprintf('telemetry panel bind %s:%d failed: %s', $this->host, $this->port, $errstr));
 
             return false;
         }
@@ -186,7 +198,7 @@ class PanelServer
 
         $written = @fwrite($stream, $this->outputs[$id]);
 
-        if ($written === false) {
+        if ($written === false || $written === 0) {
             $this->dropClient($id);
 
             return;
@@ -214,6 +226,29 @@ class PanelServer
 
         foreach (array_keys($this->sse) as $id) {
             $this->queue($id, $event);
+        }
+    }
+
+    /**
+     * Drops non-SSE clients that have not sent a complete HTTP request within the
+     * read timeout, preventing unauthenticated Slowloris peers from pinning MAX_CLIENTS.
+     */
+    public function sweepIdleClients(int $nowNs): void
+    {
+        if ($this->clients === [] || $this->clientReadTimeoutSeconds <= 0) {
+            return;
+        }
+
+        $timeoutNs = (int) ($this->clientReadTimeoutSeconds * 1_000_000_000);
+
+        foreach ($this->acceptedAtNs as $id => $acceptedNs) {
+            if ($this->sse[$id] ?? false) {
+                continue;
+            }
+
+            if ($nowNs - $acceptedNs >= $timeoutNs) {
+                $this->dropClient($id);
+            }
         }
     }
 
@@ -257,9 +292,10 @@ class PanelServer
 
             $id = (int) $client;
 
-            $this->clients[$id] = $client;
-            $this->inputs[$id]  = '';
-            $this->outputs[$id] = '';
+            $this->clients[$id]      = $client;
+            $this->acceptedAtNs[$id] = hrtime(true);
+            $this->inputs[$id]       = '';
+            $this->outputs[$id]      = '';
         }
     }
 
@@ -342,7 +378,8 @@ class PanelServer
         $aggregate = $this->buildAggregate($nowMs);
 
         if ($path === '/') {
-            $body = $this->htmlRenderer->render($aggregate, '/?token=' . rawurlencode($this->token));
+            // Refresh the current URL without embedding the bearer token in the HTML body.
+            $body = $this->htmlRenderer->render($aggregate, '');
 
             $this->respond($id, 200, $this->htmlRenderer->contentType(), $body);
 
@@ -392,7 +429,7 @@ class PanelServer
         $authorization = $this->header($headerLines, 'authorization');
         $provided      = '';
 
-        if (str_starts_with($authorization, 'Bearer ')) {
+        if (stripos($authorization, 'Bearer ') === 0) {
             $provided = substr($authorization, strlen('Bearer '));
         } elseif ($query !== '') {
             parse_str($query, $params);
@@ -426,6 +463,8 @@ class PanelServer
             "HTTP/1.1 200 OK\r\n"
             . "Content-Type: text/event-stream\r\n"
             . "Cache-Control: no-cache\r\n"
+            . "Referrer-Policy: no-referrer\r\n"
+            . "X-Content-Type-Options: nosniff\r\n"
             . "Connection: keep-alive\r\n"
             . "\r\n",
         );
@@ -447,6 +486,10 @@ class PanelServer
         $response = 'HTTP/1.1 ' . $status . ' ' . $reason . "\r\n"
             . 'Content-Type: ' . $contentType . "\r\n"
             . 'Content-Length: ' . strlen($body) . "\r\n"
+            . "Cache-Control: no-store\r\n"
+            . "Referrer-Policy: no-referrer\r\n"
+            . "X-Content-Type-Options: nosniff\r\n"
+            . "X-Frame-Options: DENY\r\n"
             . "Connection: close\r\n"
             . "\r\n"
             . $body;
@@ -495,7 +538,15 @@ class PanelServer
             fclose($this->clients[$id]);
         }
 
-        unset($this->clients[$id], $this->inputs[$id], $this->outputs[$id], $this->sse[$id], $this->handled[$id], $this->closing[$id]);
+        unset(
+            $this->clients[$id],
+            $this->acceptedAtNs[$id],
+            $this->inputs[$id],
+            $this->outputs[$id],
+            $this->sse[$id],
+            $this->handled[$id],
+            $this->closing[$id],
+        );
     }
 
     protected function log(string $message): void

@@ -12,6 +12,7 @@ use SConcur\Exceptions\Worker\RuntimePathException;
 use SConcur\Process\ProcessControl;
 use SConcur\Process\ProcessSignalEnum;
 use SConcur\Telemetry\TelemetryRuntime;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -115,14 +116,16 @@ class WorkerMaster
         protected readonly int $rotateDays = 3,
         protected readonly LogTarget $logTo = LogTarget::File,
         protected readonly int $panelPort = 0,
+        #[SensitiveParameter]
         protected readonly string $adminToken = '',
         protected readonly ?Closure $onWatchdogEvent = null,
+        protected readonly string $panelHost = '127.0.0.1',
     ) {
         // The name is a path component (lock/state/log file prefix) and a glob pattern for
         // log pruning, so it is kept to a safe charset — no "/", no glob meta.
-        if (preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
+        if (preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1 || str_contains($name, '..')) {
             throw new InvalidConfigException(
-                message: sprintf('master "%s": the name may contain only letters, digits, ".", "_" and "-"', $name),
+                message: sprintf('master "%s": the name may contain only letters, digits, ".", "_" and "-" (no "..")', $name),
             );
         }
 
@@ -228,6 +231,10 @@ class WorkerMaster
         try {
             $restoreSignals = $this->installSignalHandlers();
 
+            // Bring up the telemetry plane before building pools so workers only
+            // receive SCONCUR_TELEMETRY_SOCKET when the collector/panel bound.
+            $this->startTelemetry();
+
             $this->buildPools();
 
             $this->logger->master(
@@ -242,16 +249,14 @@ class WorkerMaster
 
             $this->writeState();
 
-            // Bring up the telemetry plane before the workers so the collector socket
-            // exists when they first try to push.
-            $this->startTelemetry();
-
             foreach ($this->pools as $pool) {
                 $pool->spawnAll();
             }
 
             $this->supervise();
         } finally {
+            $this->stopRemainingWorkers();
+
             $this->telemetry?->stop();
 
             if ($restoreSignals !== null) {
@@ -396,7 +401,7 @@ class WorkerMaster
 
     protected function ensureWritableDir(string $directory): void
     {
-        if (!is_dir($directory) && !@mkdir($directory, 0o775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0o700, true) && !is_dir($directory)) {
             throw new RuntimePathException(
                 message: 'Cannot create directory: ' . $directory,
             );
@@ -406,6 +411,77 @@ class WorkerMaster
             throw new RuntimePathException(
                 message: 'Directory is not writable: ' . $directory,
             );
+        }
+    }
+
+    /**
+     * Safety-net cleanup if an unexpected exception escapes spawnAll() or supervise():
+     * signals and reaps any workers still alive so no orphan processes are left behind.
+     */
+    protected function stopRemainingWorkers(): void
+    {
+        $hasLive = false;
+
+        foreach ($this->pools as $pool) {
+            if (!$pool->allSlotsEmpty()) {
+                $hasLive = true;
+
+                break;
+            }
+        }
+
+        if (!$hasLive) {
+            return;
+        }
+
+        foreach ($this->pools as $pool) {
+            $pool->signalAll(ProcessSignalEnum::Terminate);
+        }
+
+        $deadlineNs = hrtime(true) + 2_000_000_000;
+
+        while (hrtime(true) < $deadlineNs) {
+            $allEmpty = true;
+
+            foreach ($this->pools as $pool) {
+                $pool->reapAndLog(stopping: true);
+
+                if (!$pool->allSlotsEmpty()) {
+                    $allEmpty = false;
+                }
+            }
+
+            if ($allEmpty) {
+                return;
+            }
+
+            usleep(20_000);
+        }
+
+        foreach ($this->pools as $pool) {
+            $pool->signalAll(ProcessSignalEnum::Kill);
+        }
+
+        // Poll briefly after SIGKILL so killed workers are reaped (preventing
+        // zombies and closing their pipe FDs) before returning.
+        $killDeadlineNs = hrtime(true) + 1_000_000_000;
+
+        while (hrtime(true) < $killDeadlineNs) {
+            $allEmpty = true;
+
+            foreach ($this->pools as $pool) {
+                $pool->reapAndLog(stopping: true);
+
+                if (!$pool->allSlotsEmpty()) {
+                    $allEmpty = false;
+                }
+            }
+
+            if ($allEmpty) {
+                return;
+            }
+
+            usleep(20_000);
         }
     }
 
@@ -589,10 +665,15 @@ class WorkerMaster
      */
     protected function telemetrySocket(): string
     {
-        if ($this->panelPort <= 0 || $this->adminToken === '') {
+        if ($this->telemetry === null || !$this->telemetry->isEnabled()) {
             return '';
         }
 
+        return $this->telemetrySocketPath();
+    }
+
+    protected function telemetrySocketPath(): string
+    {
         return $this->runtimeDir . '/' . $this->name . '.telemetry.sock';
     }
 
@@ -610,7 +691,7 @@ class WorkerMaster
         $logger = $this->logger;
 
         $this->telemetry = new TelemetryRuntime(
-            socketPath: $this->telemetrySocket(),
+            socketPath: $this->telemetrySocketPath(),
             panelPort: $this->panelPort,
             adminToken: $this->adminToken,
             name: $this->name,
@@ -621,13 +702,20 @@ class WorkerMaster
                     message: $message,
                 );
             },
+            panelHost: $this->panelHost,
         );
 
         $this->telemetry->start();
 
+        if (!$this->telemetry->isEnabled()) {
+            $this->telemetry = null;
+
+            return;
+        }
+
         $this->logger->master(
             level: MasterLogger::INFO,
-            message: sprintf('telemetry enabled (panel :%d)', $this->panelPort),
+            message: sprintf('telemetry enabled (panel %s:%d)', $this->panelHost, $this->panelPort),
         );
     }
 

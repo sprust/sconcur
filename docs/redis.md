@@ -53,7 +53,7 @@ new Connection(
 
 | Parameter | Meaning |
 | --- | --- |
-| `dsn` | `redis://[user:password@]host:port/db`, `rediss://…` for TLS, `unix:///path/to.sock` (or `redis+unix://`) for a socket |
+| `dsn` | `redis://[user:password@]host:port/db`, `rediss://…` for TLS (verifies against bundled Mozilla roots, `webpki-roots`; append `#insecure` only to skip verification in dev), `unix:///path/to.sock` (or `redis+unix://`) for a socket |
 | `timeoutMs` | deadline for one command, 30000 by default; `0` means no deadline |
 | `poolSize` | multiplexed connections per process for this dsn; 4 by default, 64 at most |
 | `connMaxLifetimeMs` | how long a pooled connection is kept before it is replaced; `0` keeps it for the life of the process |
@@ -277,14 +277,17 @@ subscriptions are a thousand sockets.
 Messages are pulled in batches — the extension hands over whatever has arrived,
 so a lone message crosses immediately and a fast publisher costs one crossing per
 batch instead of one per message. `$message` is a `Dto\Message` with `channel`,
-`payload` and `pattern` (empty unless the message came through a pattern
-subscription).
+`payload`, `pattern` (empty unless the message came through a pattern
+subscription) and `fromPattern(): bool`.
 
 `add()` and `remove()` change the channels of a running subscription;
 `read()` pulls the next message for a caller who would rather write their own
 loop. `close()` releases the connection, and so does the flow ending — the
 subscription does not have to be closed by hand, and closing it twice is not an
-error.
+error. Unlike pooled command connections, a subscription does not reconnect on
+its own: if the socket drops, iteration or `read()` throws
+`RedisConnectionException` and marks the subscription closed (`isClosed() === true`),
+so the caller must subscribe again.
 
 ## Failures
 

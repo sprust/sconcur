@@ -34,8 +34,14 @@ pub fn parse(dsn: &str) -> Result<Dsn, String> {
         && !trimmed.starts_with("redis://")
         && !trimmed.starts_with("rediss://")
     {
+        let scheme = trimmed
+            .split("://")
+            .next()
+            .filter(|part| trimmed.contains("://") && !part.contains('@'))
+            .unwrap_or("<missing>");
+
         return Err(format!(
-            "unsupported dsn scheme in {trimmed}: expected redis://, rediss://, unix:// or redis+unix://"
+            "unsupported dsn scheme '{scheme}': expected redis://, rediss://, unix:// or redis+unix://"
         ));
     }
 

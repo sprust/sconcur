@@ -204,10 +204,13 @@ Everything else follows from that:
   concurrency *between* requests: the request ends when its work does, and the
   pools go with it, because releasing the extension at request shutdown closes
   them.
-- `pcntl_fork` is supported, including after the extension has run work. Only the
-  forking thread survives into the child, so the runtime it inherits has no
-  worker threads left; the extension notices and rebuilds it on the child's next
-  call. The parent is unaffected.
+- `pcntl_fork` is best called **before** the first asynchronous SConcur call
+  (the same rule `WorkerMaster` enforces). If a process does fork after the
+  extension has already started work, only the forking thread survives into the
+  child and the extension notices and rebuilds its Tokio runtime on the child's
+  next call, leaving the parent unaffected — however, POSIX-level `fork()` in a
+  multithreaded process is inherently fragile if another thread holds a libc
+  lock, so prefer forking before any async call.
 - NTS (non-thread-safe) only. A ZTS PHP refuses to load the NTS `.so` outright,
   and rebuilding it for ZTS would not help: the extension holds its state per
   process on the assumption that one PHP thread issues every call, while the PHP
@@ -215,6 +218,11 @@ Everything else follows from that:
   copy of — two request threads would collide on the same flow key.
 - Linux only — core-count detection, `/proc`, `SO_REUSEPORT`, the master's
   `flock`.
+- Prebuilt `sconcur.so` release binaries target Linux `x86_64` with **glibc ≥ 2.34**
+  (Debian 12+, Ubuntu 22.04+, RHEL 9+, official Debian-based `php:8.4-cli` /
+  `php:8.4-fpm` images). Older glibc distributions (Debian 11, Ubuntu 20.04,
+  RHEL 8) and Alpine Linux (`musl`) cannot load the prebuilt `.so` and must
+  compile the extension locally via `ext/build.sh`.
 - `exit()`/`die()` with active tasks is safe but loses their results. The
   shutdown handler unwinds unfinished coroutines (finally blocks run,
   transactions roll back, cursors and flows are released), then the process exits
@@ -242,7 +250,7 @@ The environment the project is built and tested against in CI:
 | PHP | 8.4.15 (NTS) |
 | Rust (extension build) | 1.98.0 |
 | MongoDB (server) | 8.0.5 |
-| ext-mongodb (PHP extension, tests and benchmarks only) | 1.21.5 |
+| ext-mongodb (PHP extension, tests and benchmarks only) | 1.21.16 |
 | mongodb/mongodb (composer package, tests and benchmarks only) | 1.21.3 |
 | MySQL (server) | 8.4 |
 | PostgreSQL (server) | 16 |

@@ -376,7 +376,21 @@ async fn handle_upload(task: &Task, params: &Value, end: bool) {
     if !end {
         let chunk = bytes::Bytes::from(params.take_body_bytes());
 
-        if session.chunks.send(Ok(chunk)).await.is_err() {
+        let sent = tokio::select! {
+            biased;
+            _ = task.context().cancelled() => {
+                registries()
+                    .uploads
+                    .lock()
+                    .unwrap()
+                    .remove(&params.request_id);
+
+                return;
+            }
+            outcome = session.chunks.send(Ok(chunk)) => outcome,
+        };
+
+        if sent.is_err() {
             // The request is gone. Report why, so PHP raises a network error
             // rather than being told its own id was wrong.
             let reason = session
@@ -421,14 +435,30 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
         return;
     };
 
-    let response = match builder.body(params.take_body_bytes()).send().await {
-        Ok(response) => response,
-        Err(error) => {
-            task.add_result(Result::error(message, network_error(&error.to_string())))
-                .await;
+    let response_header_timeout = (params.response_header_timeout_ms > 0)
+        .then(|| Duration::from_millis(params.response_header_timeout_ms as u64));
 
-            return;
-        }
+    let send_future = builder.body(params.take_body_bytes()).send();
+    let response = tokio::select! {
+        biased;
+        _ = task.context().cancelled() => return,
+        sent = async {
+            match response_header_timeout {
+                Some(limit) => match tokio::time::timeout(limit, send_future).await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(_) => Err("response header timeout".to_string()),
+                },
+                None => send_future.await.map_err(|error| error.to_string()),
+            }
+        } => match sent {
+            Ok(response) => response,
+            Err(error) => {
+                task.add_result(Result::error(message, network_error(&error)))
+                    .await;
+
+                return;
+            }
+        },
     };
 
     let status = response.status();
@@ -450,25 +480,64 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
         return;
     }
 
-    // The PHP side's create permission, or the usual default.
-    // tokio's OpenOptions carries mode() itself, so the unix extension trait is
-    // not imported for it.
-    options.mode(if params.sink_perm > 0 {
+    let mode = if params.sink_perm > 0 {
         params.sink_perm as u32
     } else {
         0o644
-    });
+    };
 
-    let mut file = match options.open(&params.sink_path).await {
-        Ok(file) => file,
-        Err(error) => {
-            task.add_result(Result::error(
-                message,
-                ERRORS.by_err("open sink", error),
-            ))
-            .await;
+    // Determine created_by_us atomically without a symlink_metadata TOCTOU:
+    // - "crt" uses O_CREAT|O_EXCL via options.
+    // - "rpl" tries O_CREAT|O_EXCL first; only if that succeeds did we create
+    //   the file (safe to unlink on partial failure). On AlreadyExists we open
+    //   with truncate and leave created_by_us = false so pre-existing files or
+    //   symlinks are never unlinked on error.
+    let (mut file, created_by_us) = if params.sink_mode == "rpl" {
+        let mut create_only = tokio::fs::OpenOptions::new();
+        create_only.write(true).create_new(true).mode(mode);
 
-            return;
+        match create_only.open(&params.sink_path).await {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                options.mode(mode);
+
+                match options.open(&params.sink_path).await {
+                    Ok(file) => (file, false),
+                    Err(error) => {
+                        task.add_result(Result::error(
+                            message,
+                            ERRORS.by_err("open sink", error),
+                        ))
+                        .await;
+
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                task.add_result(Result::error(
+                    message,
+                    ERRORS.by_err("open sink", error),
+                ))
+                .await;
+
+                return;
+            }
+        }
+    } else {
+        options.mode(mode);
+
+        match options.open(&params.sink_path).await {
+            Ok(file) => (file, params.sink_mode == "crt"),
+            Err(error) => {
+                task.add_result(Result::error(
+                    message,
+                    ERRORS.by_err("open sink", error),
+                ))
+                .await;
+
+                return;
+            }
         }
     };
 
@@ -477,11 +546,27 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
 
     use futures_util::StreamExt;
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next_chunk = tokio::select! {
+            biased;
+            _ = task.context().cancelled() => {
+                drop(file);
+                drop_partial(&params.sink_path, created_by_us).await;
+
+                return;
+            }
+            item = stream.next() => item,
+        };
+
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(error) => {
-                drop_partial(&params.sink_path, &params.sink_mode).await;
+                drop(file);
+                drop_partial(&params.sink_path, created_by_us).await;
 
                 task.add_result(Result::error(message, network_error(&error.to_string())))
                     .await;
@@ -490,8 +575,24 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
             }
         };
 
+        if params.max_response_body > 0
+            && written.saturating_add(chunk.len() as i64) > params.max_response_body
+        {
+            drop(file);
+            drop_partial(&params.sink_path, created_by_us).await;
+
+            task.add_result(Result::error(
+                message,
+                network_error("response body exceeds maxResponseBody"),
+            ))
+            .await;
+
+            return;
+        }
+
         if let Err(error) = file.write_all(&chunk).await {
-            drop_partial(&params.sink_path, &params.sink_mode).await;
+            drop(file);
+            drop_partial(&params.sink_path, created_by_us).await;
 
             task.add_result(Result::error(message, ERRORS.by_err("write sink", error)))
                 .await;
@@ -503,6 +604,9 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
     }
 
     if let Err(error) = file.flush().await {
+        drop(file);
+        drop_partial(&params.sink_path, created_by_us).await;
+
         task.add_result(Result::error(message, ERRORS.by_err("close sink", error)))
             .await;
 
@@ -523,11 +627,10 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
     .await;
 }
 
-/// Removes a half-written download. Append is left alone: the file already held
-/// something before the request, and truncating it would destroy data the caller
-/// never asked to replace.
-async fn drop_partial(path: &str, mode: &str) {
-    if mode == "app" {
+/// Removes a half-written download only when this call created the destination
+/// file: Append and Replace over an existing file or symlink are left intact.
+async fn drop_partial(path: &str, created_by_us: bool) {
+    if !created_by_us {
         return;
     }
 

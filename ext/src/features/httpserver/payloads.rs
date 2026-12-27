@@ -10,12 +10,6 @@ use crate::dto::{Map, Value};
 /// The payload of an httpStart command — the listener address and the server
 /// tuning parameters (all timeouts in milliseconds, body limit in bytes).
 /// PHP: SConcur\Features\HttpServer\Payloads\ServePayload.
-///
-/// Every field of the wire payload is decoded. The core acts on `address`,
-/// `handler_timeout_ms`, `shutdown_timeout_ms`, the body limit, `max_concurrency`
-/// and the telemetry block; the read-header/read/write/idle
-/// timeouts are accepted and not applied.
-#[allow(dead_code)]
 #[derive(Deserialize, Default)]
 pub struct ServePayload {
     #[serde(rename = "ad", default)]

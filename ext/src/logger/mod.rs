@@ -21,7 +21,7 @@
 use std::io::Write;
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -53,53 +53,76 @@ enum Message {
     Flush(crossbeam_channel::Sender<()>),
 }
 
+enum LoggerWorker {
+    Uninitialized,
+    Running {
+        sender: crossbeam_channel::Sender<Message>,
+        handle: std::thread::JoinHandle<()>,
+        owner_pid: u32,
+    },
+    Stopped,
+}
+
 pub struct Logger {
-    /// The writer's queue, set by the first line. None inside once the writer
-    /// thread could not be started: every line after is dropped and counted, and
-    /// a flush has no writer to wait for.
-    sender: OnceLock<Option<crossbeam_channel::Sender<Message>>>,
+    /// The writer's queue and thread handle, initialized on first line and
+    /// cleanly stopped/joined on shutdown.
+    worker: Mutex<LoggerWorker>,
 }
 
 impl Logger {
     pub fn new() -> Self {
         Logger {
-            sender: OnceLock::new(),
+            worker: Mutex::new(LoggerWorker::Uninitialized),
         }
     }
 
-    fn sender(&self) -> Option<&crossbeam_channel::Sender<Message>> {
-        self.sender
-            .get_or_init(|| {
-                let (sender, receiver) = crossbeam_channel::bounded::<Message>(QUEUE_SIZE);
+    fn sender(&self) -> Option<crossbeam_channel::Sender<Message>> {
+        let mut guard = self.worker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
-                // Read when the sink starts, on the PHP thread: by then the worker master's
-                // variables are in this process's environment (ForkedWorker puts them there).
-                let access = AccessTarget::from_environment();
+        match &*guard {
+            LoggerWorker::Running { sender, .. } => return Some(sender.clone()),
+            LoggerWorker::Stopped => return None,
+            LoggerWorker::Uninitialized => {}
+        }
 
-                // A plain OS thread, not a runtime task: the sink must keep working
-                // while the runtime is busy.
-                let started = std::thread::Builder::new()
-                    .name("sconcur-log".to_string())
-                    .spawn(move || {
-                        let output = standard_descriptor(1);
-                        let errors = standard_descriptor(2);
+        let (sender, receiver) = crossbeam_channel::bounded::<Message>(QUEUE_SIZE);
 
-                        run(
-                            receiver,
-                            Writer::new(&*output, &*errors, access, today),
-                        );
-                    });
+        // Read when the sink starts, on the PHP thread: by then the worker master's
+        // variables are in this process's environment (ForkedWorker puts them there).
+        let access = AccessTarget::from_environment();
 
-                match started {
-                    Ok(_) => Some(sender),
-                    Err(error) => {
-                        report_unstarted(&error);
+        // A plain OS thread, not a runtime task: the sink must keep working
+        // while the runtime is busy.
+        let started = std::thread::Builder::new()
+            .name("sconcur-log".to_string())
+            .spawn(move || {
+                let output = standard_descriptor(1);
+                let errors = standard_descriptor(2);
 
-                        None
-                    }
-                }
-            })
-            .as_ref()
+                run(
+                    receiver,
+                    Writer::new(&*output, &*errors, access, today),
+                );
+            });
+
+        match started {
+            Ok(handle) => {
+                let clone = sender.clone();
+                *guard = LoggerWorker::Running {
+                    sender,
+                    handle,
+                    owner_pid: std::process::id(),
+                };
+
+                Some(clone)
+            }
+            Err(error) => {
+                report_unstarted(&error);
+                *guard = LoggerWorker::Stopped;
+
+                None
+            }
+        }
     }
 
     /// Queues one pre-formatted line for stdout. Never blocks: past the queue the
@@ -136,14 +159,37 @@ impl Logger {
     /// just to be flushed: that would put a thread into a process that may be
     /// about to fork.
     pub fn flush(&self) {
-        let Some(Some(sender)) = self.sender.get() else {
-            return;
+        let sender = {
+            let guard = self.worker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &*guard {
+                LoggerWorker::Running { sender, .. } => sender.clone(),
+                _ => return,
+            }
         };
 
         let (done, wait) = crossbeam_channel::bounded(1);
 
         if sender.send_timeout(Message::Flush(done), FLUSH_WAIT).is_ok() {
             let _ = wait.recv_timeout(FLUSH_WAIT);
+        }
+    }
+
+    /// Flushes and joins the writer thread on module shutdown so no background
+    /// logger thread outlives PHP's MSHUTDOWN.
+    pub fn shutdown(&self) {
+        self.flush();
+
+        let previous = {
+            let mut guard = self.worker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::replace(&mut *guard, LoggerWorker::Stopped)
+        };
+
+        if let LoggerWorker::Running { sender, handle, owner_pid } = previous {
+            drop(sender);
+
+            if owner_pid == std::process::id() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -420,20 +466,27 @@ pub fn timestamp(at: std::time::SystemTime) -> String {
     stamp.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
 }
 
-/// Escapes control characters so a crafted path or method cannot forge a log
-/// line by embedding a newline.
+/// Escapes ASCII and Unicode C1 control characters so a crafted path or method
+/// cannot forge a log line or inject terminal escapes while preserving valid
+/// multi-byte UTF-8.
 pub fn sanitize(value: &str) -> String {
-    if !value.chars().any(|char| (char as u32) < 0x20 || char as u32 == 0x7F) {
+    if !value.chars().any(char::is_control) {
         return value.to_string();
     }
 
     let mut escaped = String::with_capacity(value.len());
 
-    for byte in value.bytes() {
-        if byte < 0x20 || byte == 0x7F {
-            escaped.push_str(&format!("\\x{byte:02X}"));
+    for ch in value.chars() {
+        if ch.is_control() {
+            let code = ch as u32;
+
+            if code <= 0xFF {
+                escaped.push_str(&format!("\\x{code:02X}"));
+            } else {
+                escaped.push_str(&format!("\\u{{{code:X}}}"));
+            }
         } else {
-            escaped.push(byte as char);
+            escaped.push(ch);
         }
     }
 
@@ -707,17 +760,6 @@ mod tests {
     fn a_flush_behind_a_full_queue_waits_for_the_lines_ahead_of_it() {
         let (sender, receiver) = crossbeam_channel::bounded::<Message>(QUEUE_SIZE);
         let logger = Logger::new();
-
-        assert!(logger.sender.set(Some(sender)).is_ok());
-
-        // Exactly full: a line past it would be dropped and counted, which another
-        // test reads.
-        for index in 0..QUEUE_SIZE {
-            logger.write(format!("{index}\n"));
-        }
-
-        assert!(logger.sender.get().unwrap().as_ref().unwrap().is_full());
-
         let captured = Captured::default();
         let output = captured.clone();
         let writer = std::thread::spawn(move || {
@@ -728,6 +770,23 @@ mod tests {
                 Writer::new(output, Captured::default(), AccessTarget::Stdout, fixed_day),
             )
         });
+
+        {
+            let mut guard = logger.worker.lock().unwrap();
+            *guard = LoggerWorker::Running {
+                sender: sender.clone(),
+                handle: writer,
+                owner_pid: std::process::id(),
+            };
+        }
+
+        // Exactly full: a line past it would be dropped and counted, which another
+        // test reads.
+        for index in 0..QUEUE_SIZE {
+            logger.write(format!("{index}\n"));
+        }
+
+        assert!(sender.is_full());
 
         logger.flush();
 
@@ -744,9 +803,8 @@ mod tests {
             "the flush returned before the lines ahead of it were written"
         );
 
-        drop(logger);
-
-        writer.join().unwrap();
+        drop(sender);
+        logger.shutdown();
     }
 
     #[test]
@@ -785,6 +843,13 @@ mod tests {
 
         logger.flush();
 
-        assert!(logger.sender.get().is_none());
+        assert!(matches!(*logger.worker.lock().unwrap(), LoggerWorker::Uninitialized));
+    }
+
+    #[test]
+    fn sanitize_preserves_utf8_and_escapes_c0_and_c1_controls() {
+        assert_eq!(sanitize("/café"), "/café");
+        assert_eq!(sanitize("/café\nline2"), "/café\\x0Aline2");
+        assert_eq!(sanitize("a\u{0085}b\u{009B}c\x7Fd"), "a\\x85b\\x9Bc\\x7Fd");
     }
 }

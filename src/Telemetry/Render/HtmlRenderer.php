@@ -39,9 +39,11 @@ class HtmlRenderer
         $consumers   = $totals->consumers;
         $name        = $this->escape($aggregate->name);
 
-        $refreshMeta = $refreshUrl !== null
-            ? '<meta http-equiv="refresh" content="2;url=' . $this->escape($refreshUrl) . '">'
-            : '';
+        $refreshMeta = match ($refreshUrl) {
+            null    => '',
+            ''      => '<meta http-equiv="refresh" content="2">',
+            default => '<meta http-equiv="refresh" content="2;url=' . $this->escape($refreshUrl) . '">',
+        };
 
         $hungMeta = $aggregate->workersHung > 0
             ? ' · <span class="hung">hung ' . $aggregate->workersHung . '</span>'

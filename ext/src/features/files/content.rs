@@ -154,6 +154,15 @@ async fn read_file(parameters: &payloads::ReadParams) -> std::result::Result<Vec
             .read_to_end(&mut contents)
             .await
             .map_err(|error| io_message("read", path, &error))?;
+    } else if parameters.max_read_bytes > 0 {
+        // Cap at max_read_bytes + 1 so /proc files (stat size 0), FIFOs, or growing
+        // files cannot allocate unbounded RAM before the TooLarge check below fires.
+        let mut limited = file.take((parameters.max_read_bytes as u64).saturating_add(1));
+
+        limited
+            .read_to_end(&mut contents)
+            .await
+            .map_err(|error| io_message("read", path, &error))?;
     } else {
         file.read_to_end(&mut contents)
             .await
@@ -317,13 +326,22 @@ pub async fn write_atomic(task: &Task, envelope: &mut payloads::Envelope<'_>) {
         }
     };
 
+    let budget = super::Budget::new(envelope.timeout_ms);
+
     // A rename replaces the destination's inode, so the new file's permissions
     // are whatever the temporary was created with. Without this, an atomic write
     // over a 0600 secret would leave it 0644 — the operation would quietly widen
     // the rights on the file it exists to update safely. The caller's own bits
     // win when it names any.
     let inherited = match permissions {
-        0 => mode_of(&path).await.unwrap_or(0o644),
+        0 => match bounded(task, budget.remaining_ms(), async {
+            Ok::<u32, String>(mode_of(&path).await.unwrap_or(0o644))
+        })
+        .await
+        {
+            Some(Ok(mode)) => mode,
+            _ => return,
+        },
         chosen => chosen,
     };
 
@@ -342,7 +360,7 @@ pub async fn write_atomic(task: &Task, envelope: &mut payloads::Envelope<'_>) {
     // atomic write.
     let opened = open_bounded(
         task,
-        envelope.timeout_ms,
+        budget.remaining_ms(),
         options,
         temporary_path.clone(),
         true,
@@ -393,7 +411,7 @@ pub async fn write_atomic(task: &Task, envelope: &mut payloads::Envelope<'_>) {
         }
     };
 
-    match bounded(task, envelope.timeout_ms, work).await {
+    match bounded(task, budget.remaining_ms(), work).await {
         Some(Ok(count)) => {
             task.add_result(Result::success(
                 message,
@@ -813,13 +831,9 @@ pub async fn delete(task: &Task, envelope: &mut payloads::Envelope<'_>) {
 /// a 250-character name does not fail ENAMETOOLONG where it used to work.
 fn temporary_sibling(path: &str) -> String {
     let sequence = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let entropy = super::meta::random_u64();
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.subsec_nanos())
-        .unwrap_or(0);
-
-    let suffix = format!(".{}-{sequence}-{nanos:08x}.sconcur-tmp", std::process::id());
+    let suffix = format!(".{}-{sequence}-{entropy:016x}.sconcur-tmp", std::process::id());
 
     // NAME_MAX is 255 on every filesystem this runs on; the directory part is
     // not the limit, the basename is.

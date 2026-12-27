@@ -9,18 +9,25 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use sqlx::{AssertSqlSafe, Executor};
+
 use crate::dto::{Message, Result, Value};
 use crate::helpers::calc_execution_ms;
 use crate::states::{StateCloseFuture, StateContract, StateFuture};
 
+use super::drivers::PgPreparedGuard;
 use super::pools::Acquired;
 
-/// The live transaction. sqlx's commit/rollback consume it, so it sits in an
-/// Option that the first finaliser takes, which is also what makes finalising
-/// idempotent without a guard of its own.
+/// The live transaction. sqlx's MySQL commit/rollback consume it; Postgres holds
+/// its PoolConnection directly so any session-scoped PREPARE statements left behind
+/// by failed EXECUTE calls can be DEALLOCATEd on the same connection right after
+/// ROLLBACK/COMMIT before it returns to the pool.
 pub enum TxHandle {
     Mysql(sqlx::Transaction<'static, sqlx::MySql>),
-    Pgsql(sqlx::Transaction<'static, sqlx::Postgres>),
+    Pgsql {
+        connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+        pending_deallocate: Vec<String>,
+    },
 }
 
 pub struct TransactionSession {
@@ -60,8 +67,42 @@ impl TransactionSession {
         let outcome = match (handle, is_commit) {
             (TxHandle::Mysql(transaction), true) => transaction.commit().await,
             (TxHandle::Mysql(transaction), false) => transaction.rollback().await,
-            (TxHandle::Pgsql(transaction), true) => transaction.commit().await,
-            (TxHandle::Pgsql(transaction), false) => transaction.rollback().await,
+            (
+                TxHandle::Pgsql {
+                    connection,
+                    pending_deallocate,
+                },
+                commit,
+            ) => {
+                // Guard against timeout/cancellation mid-COMMIT/ROLLBACK/DEALLOCATE:
+                // if dropped before mark_clean(), the connection is detached and closed
+                // instead of returning to the pool with leaked prepared statements.
+                let mut conn_guard = PgPreparedGuard::new(connection, true);
+                let statement = if commit { "COMMIT" } else { "ROLLBACK" };
+                let result = (&mut **conn_guard.connection_mut())
+                    .execute(sqlx::raw_sql(AssertSqlSafe(statement)))
+                    .await
+                    .map(|_| ());
+
+                let mut dirty = result.is_err();
+
+                for name in pending_deallocate {
+                    let deallocate = format!("DEALLOCATE {name}");
+                    if (&mut **conn_guard.connection_mut())
+                        .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
+                        .await
+                        .is_err()
+                    {
+                        dirty = true;
+                    }
+                }
+
+                if !dirty {
+                    conn_guard.mark_clean();
+                }
+
+                result
+            }
         };
 
         outcome.map_err(|error| error.to_string())

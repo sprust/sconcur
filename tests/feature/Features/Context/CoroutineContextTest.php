@@ -6,7 +6,9 @@ namespace SConcur\Tests\Feature\Features\Context;
 
 use ReflectionProperty;
 use SConcur\Context\Context;
+use SConcur\Exceptions\InvalidMaxConcurrencyException;
 use SConcur\Features\Sleeper\Sleeper;
+use SConcur\Scheduler\Scheduler;
 use SConcur\State;
 use SConcur\Tests\Feature\BaseTestCase;
 use SConcur\WaitGroup;
@@ -176,6 +178,83 @@ class CoroutineContextTest extends BaseTestCase
         // coroutine: the internal stores return to their pre-run size.
         self::assertSame($baselineContext, $this->stateArraySize('fiberContext'));
         self::assertSame($baselineParent, $this->stateArraySize('fiberContextParent'));
+    }
+
+    public function testSurvivingSpawnedChildIsIsolatedFromReusedFiberAndCannotCycle(): void
+    {
+        $baselineContext = $this->stateArraySize('fiberContext');
+        $baselineParent  = $this->stateArraySize('fiberContextParent');
+
+        $childObservedTenant   = null;
+        $grandchildMissing     = 'not-checked';
+        $grandchildTenant      = null;
+        $secondRequestObserved = null;
+
+        // Request 1 sets its tenant, spawns a longer-lived background child, and
+        // returns synchronously so its pooled Fiber immediately goes back to the pool.
+        Scheduler::get()->spawn(static function () use (
+            &$childObservedTenant,
+            &$grandchildMissing,
+            &$grandchildTenant,
+        ): void {
+            Context::current()->set(
+                key: 'tenant',
+                value: 'alice',
+            );
+
+            Scheduler::get()->spawn(static function () use (
+                &$childObservedTenant,
+                &$grandchildMissing,
+                &$grandchildTenant,
+            ): void {
+                Sleeper::usleep(microseconds: 30_000);
+
+                // Request 2 has already reused Request 1's pooled Fiber and written 'bob'.
+                // This child must still see Request 1's 'alice', never 'bob'.
+                $childObservedTenant = Context::current()->find('tenant');
+
+                // Spawning a grandchild reuses the freed pooled Fiber again; looking up
+                // an absent key must terminate cleanly instead of cycling.
+                Scheduler::get()->spawn(static function () use (&$grandchildMissing, &$grandchildTenant): void {
+                    $grandchildTenant  = Context::current()->find('tenant');
+                    $grandchildMissing = Context::current()->find('definitely-absent');
+                });
+            });
+        });
+
+        // Request 2 reuses Request 1's recycled Fiber from FiberPool and writes its own tenant.
+        Scheduler::get()->spawn(static function () use (&$secondRequestObserved): void {
+            Context::current()->set(
+                key: 'tenant',
+                value: 'bob',
+            );
+
+            $secondRequestObserved = Context::current()->find('tenant');
+        });
+
+        // Drive the scheduler until the background child and grandchild have finished.
+        $pump = WaitGroup::create();
+
+        $pump->add(static function (): void {
+            Sleeper::usleep(microseconds: 60_000);
+        });
+
+        $pump->waitAll();
+
+        self::assertSame('bob', $secondRequestObserved);
+        self::assertSame('alice', $childObservedTenant);
+        self::assertSame('alice', $grandchildTenant);
+        self::assertNull($grandchildMissing);
+
+        self::assertSame($baselineContext, $this->stateArraySize('fiberContext'));
+        self::assertSame($baselineParent, $this->stateArraySize('fiberContextParent'));
+    }
+
+    public function testNegativeMaxConcurrencyIsRefused(): void
+    {
+        $this->expectException(InvalidMaxConcurrencyException::class);
+
+        WaitGroup::create(maxConcurrency: -1);
     }
 
     protected function stateArraySize(string $property): int

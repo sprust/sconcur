@@ -17,7 +17,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +42,9 @@ static ERRORS: Factory = Factory::new("wsServer");
 const CONNECTION_QUEUE_SIZE: usize = 1024;
 const MESSAGE_QUEUE_SIZE: usize = 64;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const DEFAULT_HANDSHAKE_TIMEOUT_MS: i64 = 10_000;
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 const DEFAULT_WRITE_TIMEOUT_MS: i64 = 30_000;
 const DEFAULT_MAX_MESSAGE_BYTES: i64 = 1 << 20;
 
@@ -99,6 +102,7 @@ impl Feature for WsFeature {
 
 #[derive(Clone)]
 struct Config {
+    handshake_timeout_ms: i64,
     idle_timeout_ms: i64,
     write_timeout_ms: i64,
     ping_interval_ms: i64,
@@ -115,6 +119,11 @@ struct Config {
 impl Config {
     fn from(payload: &payloads::ServePayload) -> Self {
         Config {
+            handshake_timeout_ms: if payload.handshake_timeout_ms > 0 {
+                payload.handshake_timeout_ms
+            } else {
+                DEFAULT_HANDSHAKE_TIMEOUT_MS
+            },
             idle_timeout_ms: payload.idle_timeout_ms.max(0),
             write_timeout_ms: if payload.write_timeout_ms > 0 {
                 payload.write_timeout_ms
@@ -251,7 +260,25 @@ async fn accept_loop(
         None
     };
 
+    let max_connections = if config.max_concurrency > 0 {
+        (config.max_concurrency as usize).saturating_mul(2).clamp(256, 8192)
+    } else {
+        DEFAULT_MAX_CONNECTIONS
+    };
+    let connection_permits = Arc::new(Semaphore::new(max_connections));
+
     loop {
+        let conn_permit = tokio::select! {
+            biased;
+
+            _ = flow_ctx.cancelled() => return,
+            _ = stop_accepting.cancelled() => return,
+            permit = connection_permits.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
+        };
+
         let accepted = tokio::select! {
             biased;
 
@@ -261,6 +288,12 @@ async fn accept_loop(
         };
 
         let Ok((stream, remote_addr)) = accepted else {
+            drop(conn_permit);
+            tokio::select! {
+                _ = flow_ctx.cancelled() => return,
+                _ = stop_accepting.cancelled() => return,
+                _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+            }
             continue;
         };
 
@@ -278,6 +311,11 @@ async fn accept_loop(
         let slots = slots.clone();
 
         tokio::spawn(async move {
+            let handshake_timeout_ms = config.handshake_timeout_ms;
+            let pre_upgrade_flow_ctx = flow_ctx.clone();
+            let conn_permit = Arc::new(std::sync::Mutex::new(Some(conn_permit)));
+            let service_conn_permit = Arc::clone(&conn_permit);
+
             let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let message = message.clone();
                 let config = config.clone();
@@ -285,6 +323,7 @@ async fn accept_loop(
                 let flow_ctx = flow_ctx.clone();
                 let slots = slots.clone();
                 let local_addr = local_addr.clone();
+                let conn_permit = Arc::clone(&service_conn_permit);
 
                 async move {
                     Ok::<_, std::convert::Infallible>(
@@ -297,16 +336,28 @@ async fn accept_loop(
                             local_addr,
                             flow_ctx,
                             slots,
+                            conn_permit,
                         )
                         .await,
                     )
                 }
             });
 
-            let _ = hyper::server::conn::http1::Builder::new()
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder.timer(TokioTimer::new());
+
+            if handshake_timeout_ms > 0 {
+                builder.header_read_timeout(Duration::from_millis(handshake_timeout_ms as u64));
+            }
+
+            let http_conn = builder
                 .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
-                .await;
+                .with_upgrades();
+
+            tokio::select! {
+                _ = pre_upgrade_flow_ctx.cancelled() => {}
+                _ = http_conn => {}
+            }
         });
     }
 }
@@ -321,6 +372,7 @@ async fn upgrade_request(
     local_addr: String,
     flow_ctx: CancellationToken,
     slots: Option<Arc<Semaphore>>,
+    conn_permit: Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>,
 ) -> Response<Full<Bytes>> {
     let path = request.uri().path().to_string();
 
@@ -336,6 +388,34 @@ async fn upgrade_request(
         return refuse(StatusCode::FORBIDDEN, "Forbidden");
     }
 
+    // Acquire the concurrency slot BEFORE sending 101 Switching Protocols, so
+    // a capped server queues or rejects before upgrading.
+    let slot_permit = match &slots {
+        Some(slots) => {
+            let acquired = if config.handshake_timeout_ms > 0 {
+                tokio::select! {
+                    _ = flow_ctx.cancelled() => None,
+                    outcome = tokio::time::timeout(
+                        Duration::from_millis(config.handshake_timeout_ms as u64),
+                        slots.clone().acquire_owned(),
+                    ) => outcome.ok().and_then(std::result::Result::ok),
+                }
+            } else {
+                tokio::select! {
+                    _ = flow_ctx.cancelled() => None,
+                    outcome = slots.clone().acquire_owned() => outcome.ok(),
+                }
+            };
+
+            let Some(permit) = acquired else {
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
+            };
+
+            Some(permit)
+        }
+        None => None,
+    };
+
     let subprotocol = negotiate_subprotocol(&request, &config);
 
     let (response, upgraded) = match upgrade::upgrade(&mut request) {
@@ -344,6 +424,7 @@ async fn upgrade_request(
     };
 
     let connection_id = next_connection_id(&message.flow_key);
+    let moved_conn_permit = conn_permit.lock().unwrap().take();
 
     {
         let event = ConnectionEvent {
@@ -355,15 +436,8 @@ async fn upgrade_request(
         };
 
         tokio::spawn(async move {
-            // The permit is taken before the handshake completes, so a capped
-            // server queues connections rather than upgrading them all.
-            let _permit = match &slots {
-                Some(slots) => match slots.clone().acquire_owned().await {
-                    Ok(permit) => Some(permit),
-                    Err(_) => return,
-                },
-                None => None,
-            };
+            let _conn_permit = moved_conn_permit;
+            let _slot_permit = slot_permit;
 
             let Ok(websocket) = upgraded.await else {
                 return;
@@ -403,6 +477,7 @@ fn refuse(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
         .header("Content-Type", "text/plain; charset=utf-8")
+        .header(hyper::header::CONNECTION, "close")
         .body(Full::new(Bytes::from_static(body.as_bytes())))
         .expect("static response is always valid")
 }
@@ -414,14 +489,14 @@ fn origin_allowed(request: &Request<hyper::body::Incoming>, config: &Config) -> 
         return true;
     }
 
-    let Some(origin) = request
-        .headers()
-        .get(hyper::header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(raw_origin) = request.headers().get(hyper::header::ORIGIN) else {
         // No Origin header at all is a non-browser client, which the browser
         // same-origin rule was never about.
         return true;
+    };
+
+    let Ok(origin) = raw_origin.to_str() else {
+        return false;
     };
 
     let host = origin
@@ -432,10 +507,20 @@ fn origin_allowed(request: &Request<hyper::body::Incoming>, config: &Config) -> 
         .next()
         .unwrap_or(origin);
 
-    config
-        .allowed_origins
-        .iter()
-        .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(host))
+    config.allowed_origins.iter().any(|allowed| {
+        if allowed == "*" {
+            return true;
+        }
+
+        if allowed.contains("://") {
+            let normalized_origin = origin.trim_end_matches('/');
+            let normalized_allowed = allowed.trim_end_matches('/');
+
+            return normalized_origin.eq_ignore_ascii_case(normalized_allowed);
+        }
+
+        allowed.eq_ignore_ascii_case(host)
+    })
 }
 
 fn negotiate_subprotocol(
@@ -531,9 +616,18 @@ async fn serve_connection(
         let read_writer = writer.clone();
         let read_closed = pending.closed.clone();
         let idle_timeout = config.idle_timeout_ms;
+        let write_timeout = Duration::from_millis(config.write_timeout_ms as u64);
 
         let reader_task = tokio::spawn(async move {
-            read_loop(reader, read_writer, messages_tx, idle_timeout, read_closed).await;
+            read_loop(
+                reader,
+                read_writer,
+                messages_tx,
+                idle_timeout,
+                write_timeout,
+                read_closed,
+            )
+            .await;
         });
 
         write_loop(writer, &mut commands_rx, &config, &pending, &flow_ctx).await;
@@ -576,6 +670,7 @@ async fn read_loop(
     writer: Arc<tokio::sync::Mutex<SocketWriter>>,
     messages: mpsc::Sender<InboundMessage>,
     idle_timeout_ms: i64,
+    write_timeout: Duration,
     closed: CancellationToken,
 ) {
     let mut reader = FragmentCollectorRead::new(reader);
@@ -588,28 +683,44 @@ async fn read_loop(
         let writer = obligated.clone();
         let frame = Frame::new(frame.fin, frame.opcode, None, Payload::Owned(frame.payload.to_vec()));
 
-        async move { writer.lock().await.write_frame(frame).await }
+        async move {
+            match tokio::time::timeout(write_timeout, async {
+                writer.lock().await.write_frame(frame).await
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(fastwebsockets::WebSocketError::IoError(
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "ws obligated write timeout"),
+                )),
+            }
+        }
     };
 
     loop {
         let read = reader.read_frame(&mut send_obligated);
 
         let frame = if idle_timeout_ms > 0 {
-            match tokio::time::timeout(Duration::from_millis(idle_timeout_ms as u64), read).await {
-                Ok(frame) => frame,
-                // The idle deadline ends the input the way a read deadline
-                // would: the handler sees end-of-stream, not an error.
-                Err(_) => return,
+            let timed = tokio::time::timeout(Duration::from_millis(idle_timeout_ms as u64), read);
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => break,
+                result = timed => match result {
+                    Ok(frame) => frame,
+                    // The idle deadline ends the input the way a read deadline
+                    // would: the handler sees end-of-stream, not an error.
+                    Err(_) => break,
+                },
             }
         } else {
             tokio::select! {
-                _ = closed.cancelled() => return,
+                _ = closed.cancelled() => break,
                 frame = read => frame,
             }
         };
 
         let Ok(frame) = frame else {
-            return;
+            break;
         };
 
         match frame.opcode {
@@ -624,13 +735,33 @@ async fn read_loop(
                     .await
                     .is_err()
                 {
-                    return;
+                    break;
                 }
             }
-            OpCode::Close => return,
+            OpCode::Close => break,
             _ => {}
         }
     }
+
+    // Give a reading PHP handler a brief grace window to drain any already
+    // buffered inbound frames before cancelling `closed` (which ends
+    // `write_loop` and removes the inbound state). For push-only handlers
+    // (capacity == MESSAGE_QUEUE_SIZE), this exits immediately so closed peer
+    // connections never leak their socket or concurrency slot.
+    let grace_deadline = Instant::now() + DRAIN_GRACE;
+    while messages.capacity() < MESSAGE_QUEUE_SIZE
+        && !messages.is_closed()
+        && !closed.is_cancelled()
+        && Instant::now() < grace_deadline
+    {
+        tokio::select! {
+            _ = closed.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+
+    drop(messages);
+    closed.cancel();
 }
 
 async fn write_loop(
@@ -692,11 +823,14 @@ async fn write_loop(
         };
 
         if command.kind == WriteKind::Close {
-            let _ = writer
-                .lock()
-                .await
-                .write_frame(Frame::close(1000, b""))
-                .await;
+            let _ = tokio::time::timeout(write_timeout, async {
+                writer
+                    .lock()
+                    .await
+                    .write_frame(Frame::close(1000, b""))
+                    .await
+            })
+            .await;
 
             let _ = command.done.send(Ok(()));
 

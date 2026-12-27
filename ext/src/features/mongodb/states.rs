@@ -8,7 +8,8 @@
 use mongodb::bson::Document;
 use mongodb::Cursor;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::dto::{Message, Result};
 use crate::errs::Factory;
@@ -20,11 +21,19 @@ use super::serializer::documents_value;
 pub struct CursorState {
     message: Arc<Message>,
     batch_size: i64,
+    timeout_ms: i64,
     err_factory: &'static Factory,
     start_time: Instant,
+    cancel: CancellationToken,
     /// Shared so `close` can hand the drop to the runtime instead of racing a
     /// batch for the lock.
     inner: Arc<tokio::sync::Mutex<CursorInner>>,
+}
+
+enum BatchStepError {
+    Closed,
+    Timeout,
+    Driver(String),
 }
 
 struct CursorInner {
@@ -39,13 +48,16 @@ impl CursorState {
         message: Arc<Message>,
         cursor: Cursor<Document>,
         batch_size: i64,
+        timeout_ms: i64,
         err_factory: &'static Factory,
     ) -> Self {
         CursorState {
             message,
             batch_size,
+            timeout_ms,
             err_factory,
             start_time: Instant::now(),
+            cancel: CancellationToken::new(),
             inner: Arc::new(tokio::sync::Mutex::new(CursorInner {
                 cursor: Some(cursor),
                 pending: None,
@@ -71,6 +83,13 @@ impl StateContract for CursorState {
         Box::pin(async move {
             let mut inner = self.inner.lock().await;
 
+            if self.cancel.is_cancelled() {
+                return Result::error(
+                    &self.message,
+                    self.err_factory.by_text("cursor closed"),
+                );
+            }
+
             let mut documents: Vec<Document> = Vec::new();
 
             if let Some(pending) = inner.pending.take() {
@@ -85,18 +104,56 @@ impl StateContract for CursorState {
                 usize::MAX
             };
 
+            let deadline = (self.timeout_ms > 0)
+                .then(|| tokio::time::Instant::now() + Duration::from_millis(self.timeout_ms as u64));
+
             loop {
+                let next_doc = async {
+                    if let Some(until) = deadline {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => Err(BatchStepError::Closed),
+                            outcome = tokio::time::timeout_at(until, advance(&mut inner)) => match outcome {
+                                Ok(Ok(doc)) => Ok(doc),
+                                Ok(Err(error)) => Err(BatchStepError::Driver(error)),
+                                Err(_) => Err(BatchStepError::Timeout),
+                            },
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => Err(BatchStepError::Closed),
+                            outcome = advance(&mut inner) => match outcome {
+                                Ok(doc) => Ok(doc),
+                                Err(error) => Err(BatchStepError::Driver(error)),
+                            },
+                        }
+                    }
+                };
+
                 if documents.len() >= limit {
                     // Look one document ahead: if there is more, this batch is
                     // non-final and the peeked document is stashed.
-                    match advance(&mut inner).await {
+                    match next_doc.await {
                         Ok(Some(document)) => {
                             inner.pending = Some(document);
 
                             return self.batch(&documents, true);
                         }
                         Ok(None) => return self.batch(&documents, false),
-                        Err(error) => {
+                        Err(BatchStepError::Closed) => {
+                            return Result::error(
+                                &self.message,
+                                self.err_factory.by_text("cursor closed"),
+                            );
+                        }
+                        Err(BatchStepError::Timeout) => {
+                            return Result::error(
+                                &self.message,
+                                self.err_factory.by_text("cursor error: timeout"),
+                            );
+                        }
+                        Err(BatchStepError::Driver(error)) => {
                             return Result::error(
                                 &self.message,
                                 self.err_factory.by_text(&format!("cursor error: {error}")),
@@ -105,10 +162,22 @@ impl StateContract for CursorState {
                     }
                 }
 
-                match advance(&mut inner).await {
+                match next_doc.await {
                     Ok(Some(document)) => documents.push(document),
                     Ok(None) => return self.batch(&documents, false),
-                    Err(error) => {
+                    Err(BatchStepError::Closed) => {
+                        return Result::error(
+                            &self.message,
+                            self.err_factory.by_text("cursor closed"),
+                        );
+                    }
+                    Err(BatchStepError::Timeout) => {
+                        return Result::error(
+                            &self.message,
+                            self.err_factory.by_text("cursor error: timeout"),
+                        );
+                    }
+                    Err(BatchStepError::Driver(error)) => {
                         return Result::error(
                             &self.message,
                             self.err_factory.by_text(&format!("cursor error: {error}")),
@@ -121,6 +190,9 @@ impl StateContract for CursorState {
 
     fn close(&self) -> crate::states::StateCloseFuture<'_> {
         Box::pin(async move {
+            // Cancel before locking so an in-flight advance() unblocks promptly.
+            self.cancel.cancel();
+
             // Dropping the cursor is what closes it server-side: the driver
             // sends killCursors from the cursor's own drop. Awaited rather than
             // spawned, so an abandoned cursor is gone before PHP asks the server

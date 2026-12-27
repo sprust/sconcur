@@ -15,6 +15,7 @@ use SConcur\Features\Redis\Support\Arguments;
 use SConcur\Features\Redis\Support\RedisFailure;
 use SConcur\Features\Redis\Support\ReplyDecoder;
 use SConcur\State;
+use Throwable;
 
 /**
  * A cursor command walked batch by batch: the cursor lives in the extension and PHP pulls
@@ -88,8 +89,6 @@ class ScanResult implements Iterator
         $this->releaseTask();
         $this->reset();
 
-        $this->started = true;
-
         $result = $this->connection->execute(
             command: RedisCommandEnum::Scan,
             data: [
@@ -102,7 +101,16 @@ class ScanResult implements Iterator
         $this->taskKey = $result->key;
 
         $this->setResult($result);
-        $this->advance();
+
+        $this->started = true;
+
+        try {
+            $this->advance();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
+
+            throw $exception;
+        }
     }
 
     public function next(): void
@@ -163,13 +171,16 @@ class ScanResult implements Iterator
 
         try {
             $result = FeatureExecutor::next(taskKey: $this->taskKey);
+            $this->setResult($result);
         } catch (TaskErrorException | TaskExecutionException $exception) {
             $this->isFinished = true;
 
             throw RedisFailure::from($exception);
-        }
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
 
-        $this->setResult($result);
+            throw $exception;
+        }
     }
 
     protected function setResult(TaskResultDto $result): void

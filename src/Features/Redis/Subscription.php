@@ -14,6 +14,7 @@ use SConcur\Features\Redis\Support\Arguments;
 use SConcur\Features\Redis\Support\RedisFailure;
 use SConcur\Features\Redis\Support\ReplyDecoder;
 use SConcur\State;
+use Throwable;
 
 /**
  * A live subscription. Iterating it yields messages as they are published; the iteration
@@ -209,17 +210,24 @@ class Subscription implements Iterator
 
         try {
             $result = FeatureExecutor::next(taskKey: $this->streamKey);
+
+            $this->finished = !$result->hasNext;
+
+            /** @var list<array<string, mixed>> $messages */
+            $messages = ReplyDecoder::decodeList($result);
         } catch (TaskErrorException | TaskExecutionException $exception) {
             $this->finished = true;
             $this->closed   = true;
+            $this->current  = null;
 
             throw RedisFailure::from($exception);
+        } catch (Throwable $exception) {
+            $this->finished = true;
+            $this->closed   = true;
+            $this->current  = null;
+
+            throw $exception;
         }
-
-        $this->finished = !$result->hasNext;
-
-        /** @var list<array<string, mixed>> $messages */
-        $messages = ReplyDecoder::decodeList($result);
 
         foreach ($messages as $message) {
             $this->buffer[] = new Message(

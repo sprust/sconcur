@@ -1,6 +1,24 @@
 name: Build & Release
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - master
+    paths:
+      - '**.php'
+      - 'bin/**'
+      - '**.rs'
+      - 'ext/**'
+      - 'composer.json'
+      - 'composer.lock'
+      - 'makefile'
+      - 'phpstan.neon'
+      - 'docker/**'
+      - 'docker-compose.yml'
+      - 'docker-compose.release.yml'
+      - '.env.example'
+      - '.github/workflows/release.yml'
   push:
     branches:
       - master
@@ -9,7 +27,8 @@ on:
     # (e.g. docs-only) skips the whole workflow. Keep this list in sync with new
     # build inputs — an omitted path means no release on a real change.
     paths:
-      - '**.php'                        # src, tests, bin, config, cs-fixer.dist.php
+      - '**.php'                        # src, tests, config, cs-fixer.dist.php
+      - 'bin/**'                        # CLI scripts (no .php extension)
       - '**.rs'                         # the released core's sources
       - 'ext/**'                        # Cargo manifests, the PHP glue, headers, build scripts
       - 'composer.json'
@@ -23,7 +42,7 @@ on:
       - '.github/workflows/release.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -31,8 +50,11 @@ concurrency:
 
 jobs:
   check-and-build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
 
     # Every `make` target and every raw `docker compose` call below reads this, so the
     # whole job runs on the release overlay: `php` built from docker/release/Dockerfile
@@ -82,15 +104,49 @@ jobs:
 
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
+      - name: Generate SHA-256 checksum
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: (cd ./ext/build && sha256sum sconcur.so > sconcur.so.sha256)
+
+      - name: Upload release artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sconcur-release-binary
+          path: |
+            ext/build/sconcur.so
+            ext/build/sconcur.so.sha256
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Show container logs on failure
         if: failure()
         run: docker compose logs --tail=100
+
+  release:
+    needs: check-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sconcur-release-binary
+          path: ext/build
 
       - name: Create versioned release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="${{ steps.version.outputs.tag }}"
+          tag="${{ needs.check-and-build.outputs.tag }}"
 
           # Published version tags are immutable: moving a tag that Packagist (and
           # consumers) already resolved changes a released version's source reference,
@@ -124,7 +180,7 @@ jobs:
           # afterwards (see the immutability guard above). --latest marks it as the GitHub
           # "Latest" release (what /releases/latest resolves to). --generate-notes
           # auto-builds the changelog from PRs/commits between previous_tag and this release.
-          gh release create "$tag" ./ext/build/sconcur.so \
+          gh release create "$tag" ./ext/build/sconcur.so ./ext/build/sconcur.so.sha256 \
             --target "$GITHUB_SHA" \
             --title "$tag" \
             "${notes_args[@]}" \

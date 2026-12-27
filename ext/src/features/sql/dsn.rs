@@ -114,6 +114,10 @@ pub fn mysql_dsn(dsn: &str) -> Result<MysqlDsn, String> {
         Some(index) => {
             let open = rest.find('(').ok_or("malformed mysql dsn: ')' without '('")?;
 
+            if open >= index {
+                return Err("malformed mysql dsn: ')' before '('".to_string());
+            }
+
             (&rest[..open], &rest[open + 1..index], &rest[index + 1..])
         }
         None => match rest.find('/') {
@@ -221,6 +225,7 @@ fn apply_parameter(
         // writers of the same variable is one more than needed.
         "time_zone" => Ok(Applied::Option(options.timezone(Some(unquote(value).to_string())))),
         "tls" => Ok(Applied::Option(options.ssl_mode(ssl_mode(value)?))),
+        "ssl-ca" => Ok(Applied::Option(options.ssl_ca(value))),
         _ if IGNORED_PARAMETERS.contains(&name) => Ok(Applied::Option(options)),
         _ => match FIXED_FLAGS.iter().find(|(flag, _)| *flag == name) {
             Some((flag, fixed)) => match boolean(value) {
@@ -234,6 +239,7 @@ fn apply_parameter(
             )),
             None => {
                 identifier(name)?;
+                session_value(name, value)?;
 
                 Ok(Applied::SessionVariable(options))
             }
@@ -255,6 +261,24 @@ fn identifier(name: &str) -> Result<(), String> {
         true => Ok(()),
         false => Err(format!("unsupported mysql dsn parameter {name:?}")),
     }
+}
+
+/// Guards a session variable value interpolated into `SET name=value` against
+/// statement stacking, comment injection, and control bytes.
+fn session_value(name: &str, value: &str) -> Result<(), String> {
+    let unsafe_chars = value.contains(';')
+        || value.contains('\0')
+        || value.contains('\r')
+        || value.contains('\n')
+        || value.contains('#')
+        || value.contains("--")
+        || value.contains("/*");
+
+    if unsafe_chars {
+        return Err(format!("unsafe mysql dsn session variable value for {name:?}"));
+    }
+
+    Ok(())
 }
 
 /// The spellings go-sql-driver's `readBool` accepts.
@@ -497,5 +521,23 @@ mod tests {
     fn a_variable_the_driver_owns_is_refused() {
         assert!(mysql_dsn("root@tcp(host:3306)/db?character_set_client=latin1").is_err());
         assert!(mysql_dsn("root@tcp(host:3306)/db?NAMES=latin1").is_err());
+    }
+
+    #[test]
+    fn a_closing_paren_before_an_opening_one_is_refused_without_panicking() {
+        let error = mysql_dsn("user@)tcp(host:3306)/db").unwrap_err();
+
+        assert!(error.contains("')' before '('"), "{error}");
+        assert!(mysql_dsn("user@host/db?a=)&b=(").is_err());
+    }
+
+    #[test]
+    fn ssl_ca_is_accepted_and_unsafe_session_values_are_refused() {
+        let parsed = mysql_dsn("root@tcp(host:3306)/db?tls=true&ssl-ca=/etc/ssl/ca.pem").unwrap();
+        assert!(parsed.session_variables.is_empty());
+
+        assert!(mysql_dsn("root@tcp(host:3306)/db?wait_timeout=1;DROP+TABLE+x").is_err());
+        assert!(mysql_dsn("root@tcp(host:3306)/db?wait_timeout=1--comment").is_err());
+        assert!(mysql_dsn("root@tcp(host:3306)/db?wait_timeout=1%0ASELECT+1").is_err());
     }
 }

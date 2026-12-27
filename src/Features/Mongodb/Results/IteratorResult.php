@@ -10,6 +10,7 @@ use SConcur\Features\FeatureExecutor;
 use SConcur\Features\Mongodb\Serialization\DocumentSerializer;
 use SConcur\State;
 use SConcur\Transport\PayloadInterface;
+use Throwable;
 
 /**
  * @implements Iterator<int, array<int|string, mixed>>
@@ -47,21 +48,27 @@ class IteratorResult implements Iterator
             return;
         }
 
-        if ($this->items === null) {
-            if ($this->isLastBatch) {
-                $this->isFinished = true;
+        try {
+            if ($this->items === null) {
+                if ($this->isLastBatch) {
+                    $this->isFinished = true;
 
-                return;
+                    return;
+                }
+
+                $taskResult = FeatureExecutor::next(
+                    taskKey: $this->taskKey,
+                );
+
+                $this->setTaskResult($taskResult);
             }
 
-            $taskResult = FeatureExecutor::next(
-                taskKey: $this->taskKey,
-            );
+            $this->nextItem();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
 
-            $this->setTaskResult($taskResult);
+            throw $exception;
         }
-
-        $this->nextItem();
     }
 
     public function key(): mixed
@@ -88,7 +95,15 @@ class IteratorResult implements Iterator
 
         $this->setTaskResult($taskResult);
 
-        $this->nextItem();
+        $this->isFinished = false;
+
+        try {
+            $this->nextItem();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
+
+            throw $exception;
+        }
     }
 
     protected function setTaskResult(TaskResultDto $taskResult): void
@@ -100,23 +115,33 @@ class IteratorResult implements Iterator
 
     protected function nextItem(): void
     {
-        if ($this->items !== null && isset($this->items[$this->itemIndex])) {
-            $this->currentKey   = $this->globalIndex;
-            $this->currentValue = $this->items[$this->itemIndex];
-            ++$this->globalIndex;
-            ++$this->itemIndex;
+        while (true) {
+            if ($this->items !== null && isset($this->items[$this->itemIndex])) {
+                $this->currentKey   = $this->globalIndex;
+                $this->currentValue = $this->items[$this->itemIndex];
+                ++$this->globalIndex;
+                ++$this->itemIndex;
 
-            if (!isset($this->items[$this->itemIndex])) {
-                $this->items = null;
+                if (!isset($this->items[$this->itemIndex])) {
+                    $this->items = null;
+                }
+
+                return;
             }
 
-            return;
-        }
+            $this->items = null;
 
-        $this->items = null;
+            if ($this->isLastBatch) {
+                $this->isFinished = true;
 
-        if ($this->isLastBatch) {
-            $this->isFinished = true;
+                return;
+            }
+
+            $taskResult = FeatureExecutor::next(
+                taskKey: $this->taskKey,
+            );
+
+            $this->setTaskResult($taskResult);
         }
     }
 
@@ -129,7 +154,7 @@ class IteratorResult implements Iterator
         $this->currentKey   = null;
         $this->currentValue = null;
         $this->isLastBatch  = false;
-        $this->isFinished   = false;
+        $this->isFinished   = true;
     }
 
     /**

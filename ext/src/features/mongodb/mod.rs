@@ -79,36 +79,54 @@ impl Feature for MongodbFeature {
                 }
             };
 
-            let client = match registries()
-                .clients()
-                .get(&envelope.url, envelope.server_selection_timeout_ms)
-                .await
-            {
-                Ok(client) => client,
-                Err(error) => {
-                    task.add_result(Result::error(message, ERRORS.by_text(&error)))
-                        .await;
+            let timeout = (envelope.timeout_ms > 0)
+                .then(|| Duration::from_millis(envelope.timeout_ms as u64));
 
-                    return;
-                }
+            let client_future = registries()
+                .clients()
+                .get(&envelope.url, envelope.server_selection_timeout_ms);
+
+            let client = tokio::select! {
+                biased;
+                _ = task.context().cancelled() => return,
+                result = async {
+                    match timeout {
+                        Some(limit) => match tokio::time::timeout(limit, client_future).await {
+                            Ok(result) => result,
+                            Err(_) => Err("connect timed out".to_string()),
+                        },
+                        None => client_future.await,
+                    }
+                } => match result {
+                    Ok(client) => client,
+                    Err(error) => {
+                        task.add_result(Result::error(message, ERRORS.by_text(&error)))
+                            .await;
+
+                        return;
+                    }
+                },
             };
 
             // The per-call deadline the PHP side sends. A cursor's later batches
             // are not covered by it: they are pulled by their own next() call,
             // which is a task of its own.
-            let outcome = match envelope.timeout_ms {
-                timeout if timeout > 0 => {
-                    match tokio::time::timeout(
-                        Duration::from_millis(timeout as u64),
-                        commands::run(&client, &envelope),
-                    )
-                    .await
-                    {
-                        Ok(outcome) => outcome,
-                        Err(_) => Err("operation timed out".to_string()),
+            let outcome = tokio::select! {
+                biased;
+                _ = task.context().cancelled() => return,
+                result = async {
+                    match timeout {
+                        Some(limit) => {
+                            match tokio::time::timeout(limit, commands::run(&client, &envelope))
+                                .await
+                            {
+                                Ok(outcome) => outcome,
+                                Err(_) => Err("operation timed out".to_string()),
+                            }
+                        }
+                        None => commands::run(&client, &envelope).await,
                     }
-                }
-                _ => commands::run(&client, &envelope).await,
+                } => result,
             };
 
             let outcome = match outcome {
@@ -158,6 +176,7 @@ impl Feature for MongodbFeature {
                         task.message_arc(),
                         cursor,
                         batch_size,
+                        envelope.timeout_ms,
                         &ERRORS,
                     ));
 

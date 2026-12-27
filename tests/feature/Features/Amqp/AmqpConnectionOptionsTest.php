@@ -209,4 +209,15 @@ class AmqpConnectionOptionsTest extends BaseTestCase
 
         self::assertSame(SaslMethodEnum::External, $options->saslMethod);
     }
+
+    public function testInvalidDsnDoesNotLeakPasswordInExceptionMessage(): void
+    {
+        try {
+            ConnectionOptions::fromDsn('amqp://user:super-secret-password@host:badport/vhost');
+
+            self::fail('Expected InvalidConnectionOptionException to be thrown');
+        } catch (InvalidConnectionOptionException $exception) {
+            self::assertStringNotContainsString('super-secret-password', $exception->getMessage());
+        }
+    }
 }

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace SConcur\Tests\Feature\Features\HttpClient;
 
+use SConcur\Deadline;
+use SConcur\Exceptions\CoroutineTimeoutException;
 use SConcur\Exceptions\HttpClient\DownloadException;
+use SConcur\Exceptions\HttpClient\InvalidHttpClientOptionException;
 use SConcur\Features\HttpClient\DownloadFileMode;
 use SConcur\Features\HttpClient\HttpClientOptions;
 use SConcur\WaitGroup;
@@ -314,6 +317,80 @@ class DownloadTest extends BaseHttpClientTestCase
         clearstatcache(true, $path);
 
         self::assertSame(64, filesize($path));
+    }
+
+    public function testDownloadExceedingMaxResponseBodyFailsAndRemovesPartialFile(): void
+    {
+        $path = $this->tempPath();
+
+        $exception = null;
+
+        try {
+            $this->client(new HttpClientOptions(maxResponseBody: 32))->download(
+                request: $this->request('GET', '/big/256'),
+                path: $path,
+                mode: DownloadFileMode::Create,
+            );
+        } catch (DownloadException $exception) {
+            //
+        }
+
+        self::assertInstanceOf(DownloadException::class, $exception);
+        self::assertFileDoesNotExist($path);
+    }
+
+    public function testDeadlineUnwindsSendRequestAndDownloadAsCoroutineTimeoutException(): void
+    {
+        $group = WaitGroup::create();
+
+        $sendKey = $group->add(function (): string {
+            try {
+                Deadline::run(
+                    timeoutMs: 40,
+                    callback: function (): void {
+                        $this->client()->sendRequest($this->request('GET', '/msleep/1000'));
+                    },
+                );
+
+                return 'no-timeout';
+            } catch (CoroutineTimeoutException) {
+                return 'timed-out';
+            }
+        });
+
+        $downloadKey = $group->add(function (): string {
+            $path = $this->tempPath();
+
+            try {
+                Deadline::run(
+                    timeoutMs: 40,
+                    callback: function () use ($path): void {
+                        $this->client()->download(
+                            request: $this->request('GET', '/msleep/1000'),
+                            path: $path,
+                        );
+                    },
+                );
+
+                return 'no-timeout';
+            } catch (CoroutineTimeoutException) {
+                return 'timed-out';
+            } finally {
+                @unlink($path);
+            }
+        });
+
+        $results = $group->waitResults();
+
+        self::assertSame('timed-out', $results[$sendKey]);
+        self::assertSame('timed-out', $results[$downloadKey]);
+    }
+
+    public function testNegativeHttpClientOptionIsRefused(): void
+    {
+        $this->expectException(InvalidHttpClientOptionException::class);
+
+        new HttpClientOptions(requestTimeoutMs: -1);
     }
 
     protected function tempPath(): string

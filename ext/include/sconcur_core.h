@@ -105,7 +105,7 @@ extern void sconcur_request_vm_interrupt(void);
 extern void sconcur_after_fork_in_child(void);
 extern void sconcur_flush_output(void);
 
-extern char *ping(char *name);
+extern char *ping(const char *name, int nameLen);
 
 /*
  * The value readers: how the core reads the PHP array a push was given, on the
@@ -170,7 +170,7 @@ extern char *push(
 	long long ownerId
 );
 
-extern char *next(char *flowKey, char *taskKey, long long ownerId);
+extern char *next(const char *flowKey, int flowKeyLen, const char *taskKey, int taskKeyLen, long long ownerId);
 
 /*
  * The wait exports write into returnValue and answer one of the SCONCUR_WAIT_*
@@ -187,16 +187,17 @@ extern int tasksCount(void);
 
 extern void stopFlow(char *flowKey, int flowKeyLen);
 
-extern void httpStopAccepting(char *flowKey);
-extern void socketStopAccepting(char *flowKey);
-extern void wsStopAccepting(char *flowKey);
-extern void amqpStopConsuming(char *flowKey);
-extern void amqpReopenConsumer(char *flowKey, char *channelId);
+extern void httpStopAccepting(const char *flowKey, int flowKeyLen);
+extern void socketStopAccepting(const char *flowKey, int flowKeyLen);
+extern void wsStopAccepting(const char *flowKey, int flowKeyLen);
+extern void amqpStopConsuming(const char *flowKey, int flowKeyLen);
+extern void amqpReopenConsumer(const char *flowKey, int flowKeyLen, const char *channelId, int channelIdLen);
 
-extern void preemptionArm(int quantumMs);
+extern int preemptionArm(int quantumMs);
 extern void preemptionDisarm(void);
 
 extern void destroy(void);
+extern void shutdownRuntime(void);
 extern char *version(void);
 
 /*

@@ -43,17 +43,21 @@ Inside `WaitGroup::add(...)` the same calls run concurrently.
   `user:pass@unix(/var/run/mysqld/mysqld.sock)/dbname` connects over a Unix
   socket. A `mysql://` URL is accepted too, in which case its query parameters
   are sqlx's own and the rules below do not apply.
-- Applied parameters: `charset`, `collation`, `time_zone` and `tls`. `tls` takes
-  `false`, `preferred`, `skip-verify` (encrypt without checking the certificate)
-  or `true` (verify the certificate and the host name), plus the `1`/`t` and
-  `0`/`f` spellings of `true` and `false`; a named TLS configuration has no
-  counterpart here and is refused rather than silently downgraded.
+- Applied parameters: `charset`, `collation`, `time_zone`, `tls` and `ssl-ca`.
+  `tls` takes `false`, `preferred`, `skip-verify` (encrypt without checking the
+  certificate) or `true` (verify the certificate and the host name), plus the
+  `1`/`t` and `0`/`f` spellings of `true` and `false`; a named TLS configuration
+  has no counterpart here and is refused rather than silently downgraded. TLS
+  verification uses bundled Mozilla root certificates (`webpki-roots`), not the
+  host OS trust store, so private or self-signed CAs must be passed via `ssl-ca`.
 - Any other parameter is a session system variable, exactly as this DSN format
   defines it: it is issued as `SET name=value` on every connection the pool
   opens, after the driver's own session setup, so it wins over that. This is how
   to set `sql_mode`, `transaction_isolation`, `group_concat_max_len` and the
-  rest. `character_set_client`, `character_set_results` and `NAMES` are refused
-  instead — use `charset` and `collation`, which the driver has to know about.
+  rest. Variable names are restricted to `[A-Za-z0-9_.]`, and values containing
+  `;`, NUL, CR/LF, `#`, `--` or `/*` are refused. `character_set_client`,
+  `character_set_results` and `NAMES` are refused instead — use `charset` and
+  `collation`, which the driver has to know about.
 - Values are percent-decoded, and a system variable is written quoted the way
   this format writes one: `time_zone=%27%2B00%3A00%27` → `+00:00`,
   `sql_mode=%27TRADITIONAL%27`. Unlike a URL query string, a literal `+` stays a
@@ -211,7 +215,7 @@ try {
 | Parameter | Default | Purpose |
 |---|---|---|
 | `dsn` | — | driver connection string |
-| `timeoutMs` | 30000 | deadline for each exec, begin, commit and rollback; for a query — across its streamed batches |
+| `timeoutMs` | 30000 | deadline for each exec, begin, commit and rollback; for a query — across its streamed batches. `null` (omitted) uses `30000`; `0` disables the operation deadline (the pool's 30 s acquire limit still applies) |
 | `maxOpenConns` | 0 → 32 | connection cap of the pool; `0` means the built-in 32, not "unlimited" |
 | `maxIdleConns` | = `maxOpenConns` | accepted and not applied: the driver has no cap on idle connections — it keeps them up to `maxOpenConns` and closes one that has been idle for 10 minutes. It is still part of the pool key, so two values mean two pools |
 | `connMaxLifetimeMs` | 0 (no limit) | how long a connection may be reused before the pool retires it |
@@ -277,11 +281,12 @@ smaller than the expected number of concurrent transactions.
   in batches (`query()`'s `batchSize` argument, default 50; `<= 0` —
   one unbounded batch) with a one-row look-ahead to detect whether a next batch
   exists. It is closed on exhaustion, an early `break` or a flow stop.
-- Transactions (`transactions.rs`) — `begin` puts a `TransactionSession` (holding the
-  sqlx transaction) into the registry keyed by the holding begin task and keeps
-  that task alive (`hasNext`) so the connection survives the series of commands;
-  `commit`/`rollback` finalize the session idempotently — the handle is taken out
-  of its slot, so the second finalizer finds nothing to do.
+- Transactions (`transactions.rs`) — `begin` puts a `TransactionSession` (holding
+  the sqlx transaction on MySQL, or the pinned pooled connection with pending
+  `DEALLOCATE` tracking on PostgreSQL) into the registry keyed by the holding begin
+  task and keeps that task alive (`hasNext`) so the connection survives the series
+  of commands; `commit`/`rollback` finalize the session idempotently — the handle is
+  taken out of its slot, so the second finalizer finds nothing to do.
 
 ## Limits
 

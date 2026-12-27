@@ -18,6 +18,10 @@ pub struct Envelope<'a> {
     pub params: Borrowed<'a>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// The `p` of a Request — one request to send, plus its tuning.
 /// PHP: SConcur\Features\HttpClient\Payloads\RequestPayloadParameters.
 #[derive(Deserialize)]
@@ -57,7 +61,7 @@ pub struct RequestParams {
     /// each streamed chunk after it.
     #[serde(rename = "cs", default)]
     pub chunk_size: i64,
-    #[serde(rename = "vt", default)]
+    #[serde(rename = "vt", default = "default_true")]
     pub verify_tls: bool,
     /// Decoded but unused: reqwest sizes its pool per host, so the process-wide
     /// total has no counterpart. `max_idle_conns_per_host` is what applies.

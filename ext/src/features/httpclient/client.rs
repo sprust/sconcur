@@ -15,6 +15,9 @@ const DEFAULT_CONNECT_TIMEOUT_MS: i64 = 10_000;
 const DEFAULT_IDLE_CONN_TIMEOUT_MS: i64 = 90_000;
 const DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS: i64 = 10_000;
 const DEFAULT_MAX_IDLE_CONNS_PER_HOST: i64 = 2;
+/// Bounds the client-pool cache so callers varying per-request connect/idle
+/// timeouts cannot accumulate unbounded reqwest::Client instances.
+const MAX_CACHED_CLIENTS: usize = 64;
 
 /// The settings that decide what a client *is*. Two requests differing only in
 /// their per-request deadline share one; differing in redirects or TLS
@@ -60,13 +63,15 @@ impl Clients {
 
         let client = build(&key)?;
 
-        Ok(self
-            .clients
-            .lock()
-            .unwrap()
-            .entry(key)
-            .or_insert(client)
-            .clone())
+        let mut clients = self.clients.lock().unwrap();
+
+        if clients.len() >= MAX_CACHED_CLIENTS && !clients.contains_key(&key) {
+            if let Some(evict_key) = clients.keys().next().cloned() {
+                clients.remove(&evict_key);
+            }
+        }
+
+        Ok(clients.entry(key).or_insert(client).clone())
     }
 
     /// Mirrors CloseIdleConnections: called on extension shutdown. Dropping the

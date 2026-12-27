@@ -8,6 +8,7 @@ use SConcur\Features\FeatureExecutor;
 use SConcur\Features\Mongodb\Payloads\Dto\Connection;
 use SConcur\Features\Mongodb\Payloads\ListDatabasesPayload;
 use SConcur\Features\Mongodb\Serialization\DocumentSerializer;
+use SensitiveParameter;
 
 readonly class Client
 {
@@ -18,12 +19,13 @@ readonly class Client
     protected Connection $connection;
 
     public function __construct(
+        #[SensitiveParameter]
         public string $uri,
         ?int $timeoutMs = null,
         ?int $serverSelectionTimeoutMs = null,
     ) {
-        $this->timeoutMs                = $timeoutMs ?: 30000;
-        $this->serverSelectionTimeoutMs = $serverSelectionTimeoutMs ?: 10000;
+        $this->timeoutMs                = $timeoutMs ?? 30000;
+        $this->serverSelectionTimeoutMs = $serverSelectionTimeoutMs ?? 10000;
 
         $this->connection = new Connection(
             uri: $this->uri,

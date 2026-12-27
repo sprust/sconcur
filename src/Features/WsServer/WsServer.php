@@ -27,8 +27,8 @@ readonly class WsServer
     use ServerRuntimeSupportTrait;
 
     /**
-     * @param int                                       $handshakeTimeoutMs  accepted and passed to the extension, which does not apply
-     *                                                                       it: nothing bounds reading the upgrade request.
+     * @param int                                       $handshakeTimeoutMs  max time to read HTTP upgrade headers and acquire a slot
+     *                                                                       (0 = default 10 000 ms).
      * @param int                                       $idleTimeoutMs       idle timeout while reading the next inbound message
      *                                                                       (0 = disabled). A push-only connection is kept alive by the
      *                                                                       server ping instead.
@@ -264,6 +264,8 @@ readonly class WsServer
 
         try {
             $onError($exception, $connection);
+        } catch (FlowStoppedException $stopped) {
+            throw $stopped;
         } catch (Throwable) {
             // Observability only: a failing hook must not break connection teardown.
         }

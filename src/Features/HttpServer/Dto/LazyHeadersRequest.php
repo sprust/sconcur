@@ -130,7 +130,7 @@ class LazyHeadersRequest implements ServerRequestInterface
 
     public function withUri(UriInterface $uri, bool $preserveHost = false): static
     {
-        return $this->derive($this->request->withUri($uri, $preserveHost));
+        return $this->derive($this->withHeaders()->withUri($uri, $preserveHost));
     }
 
     /**

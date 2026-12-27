@@ -34,7 +34,9 @@ A connection belongs to the flow it was opened in — the group of tasks a
 `WaitGroup` owns inside the extension (a server handler has one of its own). When
 that flow ends (`waitResults()` returns, the group is stopped, the handler
 returns), a connection still open is closed, so finish the dialogue inside the
-group that called `connect()`.
+group that called `connect()`. Outside a coroutine (synchronous calls),
+`AbstractConnection::__destruct()` releases the connection's flow automatically if
+`close()` was not called.
 
 ## Connection: read / write / close
 
@@ -85,10 +87,10 @@ ms; the PHP defaults mirror the extension's.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `connectTimeoutMs` | `10000` | limit on establishing the TCP connection (dial) |
+| `connectTimeoutMs` | `10000` | limit on establishing the TCP connection (dial; `0` falls back to `10000` ms) |
 | `readTimeoutMs` | `0` (off) | idle timeout waiting for an inbound frame in `read()` |
-| `writeTimeoutMs` | `30000` | max time to write one frame |
-| `maxMessageBytes` | `1048576` (1 MiB) | length limit of one inbound frame; exceeding it ends the input (`read()` → `null`) |
+| `writeTimeoutMs` | `30000` | max time to write one frame (`0` falls back to `30000` ms; outbound frames are capped at `uint32` max, `4 GiB - 1`) |
+| `maxMessageBytes` | `1048576` (1 MiB) | length limit of one inbound frame (`0` falls back to `1048576` bytes); frames above 64 KiB are read incrementally and exceeding the limit ends the input (`read()` → `null`) |
 
 ```php
 $client = new SocketClient(new SocketClientOptions(
@@ -108,6 +110,8 @@ $client = new SocketClient(new SocketClientOptions(
 | The peer closed the connection / EOF / idle timeout / `maxMessageBytes` exceeded | not an exception — `read()` returns `null` |
 
 A dial failure's message keeps the extension's `net:` marker.
+`FlowStoppedException` propagates directly from `connect()`, `read()`, `write()`,
+and `close()` without being wrapped.
 
 ## Internals
 

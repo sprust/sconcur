@@ -144,6 +144,16 @@ impl ReadState {
                     line.pop();
                 }
 
+                if line.len() > self.max_line_bytes {
+                    return Err(fail(
+                        Kind::TooLarge,
+                        &format!(
+                            "read {}: a line longer than the limit of {} bytes",
+                            self.path, self.max_line_bytes
+                        ),
+                    ));
+                }
+
                 batch_bytes += line.len();
 
                 lines.push(line);
@@ -173,6 +183,16 @@ impl ReadState {
 
                     if line.last() == Some(&b'\r') {
                         line.pop();
+                    }
+
+                    if line.len() > self.max_line_bytes {
+                        return Err(fail(
+                            Kind::TooLarge,
+                            &format!(
+                                "read {}: a line longer than the limit of {} bytes",
+                                self.path, self.max_line_bytes
+                            ),
+                        ));
                     }
 
                     lines.push(line);
@@ -516,6 +536,42 @@ mod tests {
             path.clone(),
             Mode::Lines,
             4096,
+            50,
+            1024,
+            64 * 1024 * 1024,
+            0,
+            test_message(),
+            file,
+        );
+
+        let mut guard = state.reader.lock().await;
+        let reader = guard.as_mut().unwrap();
+
+        let error = state.next_lines(reader).await.unwrap_err();
+
+        assert!(error.contains("files[big]"), "{error}");
+
+        drop(guard);
+
+        tokio::fs::remove_file(&path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_complete_oversize_line_within_one_buffer_is_refused() {
+        let path = fixture_path().await;
+
+        let mut content = "z".repeat(5_000);
+        content.push('\n');
+        tokio::fs::write(&path, content.as_bytes()).await.unwrap();
+
+        let file = tokio::fs::File::open(&path).await.unwrap();
+
+        // Buffer is 64 KiB, line is 5000 bytes + '\n', max_line_bytes is 1024:
+        // the entire line fits in a single read and must still be rejected.
+        let state = ReadState::new(
+            path.clone(),
+            Mode::Lines,
+            65_536,
             50,
             1024,
             64 * 1024 * 1024,

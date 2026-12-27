@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace SConcur\Worker;
 
+use SConcur\Exceptions\Worker\InvalidConfigException;
+use SConcur\Exceptions\Worker\RuntimePathException;
+
 /**
  * A running master as another process sees it, by the runtime directory and name it was
  * started with: whether it runs, what it reports, and how to stop it. Neither takes a
@@ -22,6 +25,11 @@ class MasterControl
         protected string $runtimeDir,
         protected string $name = WorkerMaster::DEFAULT_NAME,
     ) {
+        if ($this->name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $this->name) !== 1 || str_contains($this->name, '..')) {
+            throw new InvalidConfigException(
+                message: 'Invalid master name: ' . $this->name,
+            );
+        }
     }
 
     /**
@@ -39,10 +47,12 @@ class MasterControl
             return false;
         }
 
-        $handle = fopen($path, 'ce');
+        $handle = @fopen($path, 'ce');
 
         if ($handle === false) {
-            return false;
+            throw new RuntimePathException(
+                message: 'Cannot open lock file to check master state: ' . $path,
+            );
         }
 
         $acquired = flock($handle, LOCK_EX | LOCK_NB);

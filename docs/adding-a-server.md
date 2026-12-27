@@ -121,9 +121,11 @@ extracted into the stateless `SConcur\Features\Server\ServerRuntimeSupportTrait`
 - `parseArgs(array $argv): array` — collect the scalar (`int`/`bool`/`float`/
   `string`) constructor parameters by reflection, coerce each `--name=value` string
   to the type and throw `InvalidServerArgumentException` on an unknown argument;
-- `fromEnvironment(string $value, string $name, string $unset = ''): string` — a
-  telemetry setting as the server runs with it: its own, or the environment's when it
-  was left at `$unset` (the master puts the socket and the pool's name there);
+- `fromEnvironment(string $name, string $default = ''): string` — read a non-empty
+  telemetry setting from the environment (the master puts the socket and the pool's
+  name there), falling back to `$default`. Servers keep their own constructor
+  parameters nullable (`?string`/`?int`) and resolve them with
+  `$this->telemetrySocket ?? self::fromEnvironment('SCONCUR_TELEMETRY_SOCKET')`;
 - `withPreemption(int $quantumMs, Closure $callback): mixed` — run the callback with
   automatic preemption armed and disarm it afterwards. A server passes its quantum to
   `Scheduler::serve()` instead and needs this only if it has no serve loop of its own;
@@ -132,7 +134,7 @@ extracted into the stateless `SConcur\Features\Server\ServerRuntimeSupportTrait`
 
 The stop check is `SConcur\Features\Server\StopRequest`.
 `StopRequest::watch(?int $masterPid)` starts watching SIGTERM/SIGINT and returns the
-object whose `isRequested(...)` is passed as the serve loop's `shouldStop`; it
+object whose `isRequested()` is passed as the serve loop's `shouldStop`; it
 also says yes once the master is no longer the parent — the `masterPid` given, or the
 master of `WorkerContext::current()` under one — which survives PID reuse
 because the kernel reparents the process once the master dies. Release it in
@@ -172,7 +174,10 @@ batches are the incoming requests — and hands control to the shared
   stream once every connection has written its last response and closed (or
   `shutdownTimeoutMs` has passed), and meanwhile the loop handles what still arrives on
   them, so the worker never leaves with a response on its way out. A server whose core
-  does not end the stream on its own leaves it at `false`.
+  does not end the stream on its own leaves it at `false`;
+- `limitReached` — optional `?Closure(): ?string` checked alongside `maxRequests` for
+  custom recycling limits (such as a consumer's `maxRuntimeSeconds` or
+  `maxMemoryBytes`); returning a non-null reason string starts graceful draining.
 
 `Scheduler::serve` itself multiplexes the incoming requests and the async work
 of their handlers in a single wait loop (`waitAnyTimeoutBatch`) and on shutdown
@@ -200,14 +205,19 @@ streams (the inbound message streams). A fast side cannot outrun a slow one at a
 layer: publishing a result waits on the shared results buffer, the requests channel
 buffers accepts, and beyond that the connection task itself waits.
 
-The accept loop (`accept_loop()` in `server.rs`) spawns a task per connection. Its
-per-request service (the `service_fn` closure there) takes a `maxConcurrency` permit,
-and `serve_request()` then reads the body — so a request waiting for a slot does not
-hold a body buffer —, registers the request in `pending_requests`, sends a
-`RequestEvent` into the requests channel and waits for write commands from PHP,
-applying them to the socket. On the handler timeout or a disconnect it drops the
-pending entry (`PendingGuard`), so a late response does not hang forever, and it
-writes the access-log line on the extension side.
+The accept loop (`accept_loop()` in `server.rs`) caps concurrent accepted TCP
+connections with a semaphore (and backs off briefly on transient accept errors such
+as `EMFILE`/`ENFILE`) and spawns a task per connection. Its per-request service
+(the `service_fn` closure there) takes a `maxConcurrency` permit (bounded by
+`handlerTimeoutMs`, answering `503` on timeout), and `serve_request()` then reads
+the body — so a request waiting for a slot does not hold a body buffer —, registers
+the request in `pending_requests`, sends a `RequestEvent` into the requests channel
+and waits for write commands from PHP, applying them to the socket through
+`WriteTimeoutStream` (per-flush write deadline) and `GuardedBody` (keeping both the
+active-request guard and the `maxConcurrency` slot alive until a streamed response
+finishes). On the handler timeout or a disconnect it drops the pending entry
+(`PendingGuard`), so a late response does not hang forever, and it writes the
+access-log line on the extension side.
 
 `respond()` decodes the whole `RespondPayload`; if that fails, it decodes only the
 `requestId` (`RespondRequestId`) and answers that connection with a `500`, so a
@@ -233,11 +243,13 @@ its own (`server_states` in `httpserver`, `servers` in the socket and WS servers
 another server's `httpStopAccepting` cannot be reused (cf. `socketStopAccepting`).
 Add `<server>StopAccepting` along the same chain:
 
-- `ext/src/lib.rs` — the `#[unsafe(no_mangle)] pub extern "C"` function that
-  calls into the feature inside `guarded()`, and returns at once while
-  `core::built()` is `None`;
-- `ext/include/sconcur_core.h` — its declaration, which the C glue
-  (`ext/sconcur.c`) links against;
+- `ext/src/lib.rs` — the `#[unsafe(no_mangle)] pub extern "C"` function taking a
+  binary-safe `(flow_key: *const c_char, flow_key_len: usize)` slice, calling into
+  the feature inside `guarded()`, and returning at once while `core::built()` is
+  `None`;
+- `ext/include/sconcur_core.h` — its declaration (`const char *flow_key, size_t flow_key_len`),
+  which the C glue (`ext/sconcur.c`) links against statically (`ext/sconcur.map`
+  restricts the `.so`'s dynamic exports to `get_module` and `sconcur_module_entry`);
 - `ext/sconcur.c` — `PHP_FUNCTION`, `arginfo`, the `ZEND_NS_FE` registration and the
   line in the list of exports in the file's header comment;
 - `ext/sconcur.stub.php` — the function declaration;

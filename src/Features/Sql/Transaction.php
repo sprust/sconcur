@@ -15,6 +15,7 @@ use SConcur\Features\Sql\Results\ExecResult;
 use SConcur\Features\Sql\Results\RowsResult;
 use SConcur\State;
 use SConcur\Transport\PayloadInterface;
+use Throwable;
 
 /**
  * A database transaction pinned to a single connection across a series of tasks.
@@ -122,16 +123,46 @@ class Transaction
 
         $this->finished = true;
 
+        if (!FeatureExecutor::canAwait()) {
+            State::releaseSyncTaskFlow($this->transactionId);
+
+            return;
+        }
+
+        $primaryException = null;
+
         try {
             FeatureExecutor::exec(
                 payload: $payload,
             );
+        } catch (Throwable $exception) {
+            $primaryException = $exception;
+
+            throw $exception;
         } finally {
             // A failed finalizer must release the holder too. On the synchronous
             // path this also stops the separate flow that opened the transaction.
+            // Never mask the original commit/rollback exception if cleanup fails.
+            $this->releaseHolder($primaryException !== null);
+        }
+    }
+
+    protected function releaseHolder(bool $suppressFailure): void
+    {
+        if (!FeatureExecutor::canAwait()) {
+            State::releaseSyncTaskFlow($this->transactionId);
+
+            return;
+        }
+
+        try {
             FeatureExecutor::next(
                 taskKey: $this->transactionId,
             );
+        } catch (Throwable $cleanupException) {
+            if (!$suppressFailure) {
+                throw $cleanupException;
+            }
         }
     }
 

@@ -32,8 +32,10 @@ echo $result->affectedRows;
 - Плейсхолдеры нумерованные `$1, $2, …`, а не `?`. Биндинги остаются позиционным
   списком.
 - DSN — это URL: `postgres://user:pass@host:port/dbname?sslmode=...`. Форма
-  keyword/value (`host=… port=… dbname=…`) отвергается. `sslmode` работает, а
-  неизвестный драйверу параметр молча игнорируется — в том числе
+  keyword/value (`host=… port=… dbname=…`) отвергается. `sslmode` и `sslrootcert`
+  работают (проверка TLS использует встроенный набор корней Mozilla,
+  `webpki-roots`, поэтому для приватных или самоподписанных CA нужен
+  `sslrootcert`); неизвестный драйверу параметр молча игнорируется — в том числе
   `connect_timeout`: срок операции задаёт `timeoutMs`.
 - Нет last-insert-id: `exec()->lastInsertId` всегда `0`. Используйте
   `INSERT … RETURNING id` и читайте его как строку результата:

@@ -116,12 +116,12 @@ timeouts are in milliseconds.
 | Parameter | Default | Purpose |
 |---|---|---|
 | `serverRequestFactory` | — (required) | PSR-17 `ServerRequestFactoryInterface` — builds the handler's request. |
-| `responseFactory` | — (required) | PSR-17 `ResponseFactoryInterface` — builds the fallback `413`/`500` responses. |
+| `responseFactory` | — (required) | PSR-17 `ResponseFactoryInterface` — builds the fallback `400`/`413`/`500` responses. |
 | `address` | `0.0.0.0:7832` | Listen address, e.g. `0.0.0.0:8080`. Bound with `SO_REUSEPORT`, see [scaling across cores](#scaling-across-cores-so_reuseport). |
-| `readHeaderTimeoutMs` | `10000` | Accepted and not applied — see [Connection timeouts](#connection-timeouts). |
-| `readTimeoutMs` | `30000` | Accepted and not applied. |
-| `writeTimeoutMs` | `30000` | Accepted and not applied. |
-| `idleTimeoutMs` | `60000` | Accepted and not applied. |
+| `readHeaderTimeoutMs` | `10000` | Max time to receive the request headers (`0` disables). |
+| `readTimeoutMs` | `30000` | Max time to read the request body (`0` disables); exceeding it → `408`. |
+| `writeTimeoutMs` | `30000` | Per-flush write deadline (`0` disables): starts on the first write and clears only on a completed flush, so a slow reader taking 1 byte per tick cannot extend it indefinitely. |
+| `idleTimeoutMs` | `60000` | Max idle keep-alive time between requests (`0` disables). |
 | `shutdownTimeoutMs` | `10000` | How long a stopping server waits for its connections to finish their last responses and close, see [graceful shutdown](#graceful-shutdown). `0` — as long as they take. |
 | `maxRequestBody` | `10485760` (10 MiB) | Request body limit; exceeding it → `413`. |
 | `maxConcurrency` | `0` (no limit) | Requests handled at once, see [limits](#concurrency-and-limits). |
@@ -138,8 +138,9 @@ timeouts are in milliseconds.
 
 `HttpServer::fromArgs()` assembles the server from `argv`: every `--name=value` is
 matched to the constructor's scalar parameter of the same name (type-checked), an
-unknown flag throws. PSR-17 factories cannot travel on argv, so they stay
-arguments. It is for a script that runs one server on its own — a
+unknown flag throws. Non-scalar arguments — PSR-17 factories and optional
+`?Closure $onError = null` — cannot travel on argv, so they stay arguments. It is
+for a script that runs one server on its own — a
 [worker master](worker-master.md)'s role builds its server with the constructor:
 
 ```php
@@ -152,12 +153,16 @@ $server = HttpServer::fromArgs(
 
 ### Connection timeouts
 
-The four connection deadlines cross the boundary and are not acted on: the extension
-bounds a request by `handlerTimeoutMs` and nothing else. A slow client therefore holds
-its connection for as long as it likes while the server runs. A stopping server waits
-for its connections up to `shutdownTimeoutMs` (see [graceful shutdown](#graceful-shutdown))
-and then leaves; a handler still running then is unwound. Terminate slow clients in the
-reverse proxy in front.
+All four connection deadlines are enforced by the extension: `readHeaderTimeoutMs`
+bounds receiving the request line and headers (including silent connections that send
+no bytes), `readTimeoutMs` bounds reading the request body (answering `408`),
+`writeTimeoutMs` aborts stalled response writes, and `idleTimeoutMs` closes idle
+keep-alive connections. `maxRequestBody` is enforced while streaming the body — chunked
+requests without `Content-Length` are cut off with `413` as soon as the limit is
+crossed. A stopping server waits for its connections up to `shutdownTimeoutMs` (see
+[graceful shutdown](#graceful-shutdown)) and closes any remaining connections once the
+window expires. In production, still terminate TLS and untrusted internet traffic behind
+a reverse proxy.
 
 ## Request and response (PSR-7)
 
@@ -312,25 +317,34 @@ Ready-made routes are in the demo server (`tests/servers/http/http-server.php`):
 ## Error handling
 
 An exception in the handler, or a wrong return type, gives the client `500` — the
-`serve()` loop does not crash. By default the error is swallowed; pass `onError`
-to observe it or to return your own response:
+`serve()` loop does not crash. An invalid `Host` header returns `400` before the
+handler or `onError` is called. By default handler errors are swallowed; pass
+`onError` to observe them or to return your own response:
 
 ```php
-onError: static function (\Throwable $e, ServerRequestInterface $request) use ($factory): ?ResponseInterface {
-    error_log((string) $e);
+onError: static function (Throwable $exception, ServerRequestInterface $request) use ($factory): ?ResponseInterface {
+    error_log((string) $exception);
 
     return $factory->createResponse(500)->withBody($factory->createStream('oops'));
 }
 ```
 
 An `onError` that itself throws is safely swallowed — the client still gets `500`.
+`FlowStoppedException` (handler timeout or shutdown unwind) bypasses `onError` and
+propagates so the coroutine unwinds cleanly; `RequestBodyStream::__toString()` also
+re-throws `FlowStoppedException` (other errors emit `E_USER_WARNING` and return
+`''`). During streamed response teardown, if the coroutine is already unwinding,
+the final `RespondPayload::end` is sent detached without suspending.
 
 ## Logs
 
 Access log — one line per request to `STDOUT` (under a worker master, wherever its
-[`accessLog`](worker-master.md#access-lines) says), including the answers the
-extension gives on its own (`504` on handler timeout, `413` on body overflow, `503` to a
-request that reaches a server whose stop has run past `shutdownTimeoutMs`). A request whose client disconnects before the answer leaves no line:
+[`accessLog`](worker-master.md#access-lines) says), including answers the extension
+gives on its own (`400` on malformed/aborted body read, `408` on body read timeout,
+`413` on body overflow, `503` on a closed request queue or after `shutdownTimeoutMs`,
+`504` on handler timeout). A `503` from a `maxConcurrency` slot wait timeout returns
+before request dispatch and leaves no access-log line; a request whose client
+disconnects before the answer leaves no line either:
 
 ```
 2026-06-14T17:36:26.123456 GET / 200 2.59ms
@@ -382,8 +396,14 @@ current one suspends on an SConcur feature (`Fiber::suspend()`).
 `maxConcurrency` limits requests handled at once. It is a semaphore in the extension
 acquired before the body is read, so it bounds runtime tasks, memory (bodies are
 read only for requests that got a slot) and PHP coroutines at once. Excess
-connections wait for a free slot, so the load throttles itself. `0` is a risk of
-OOM under a flood of large bodies; set a limit on public servers.
+connections wait for a free slot up to `handlerTimeoutMs` (or shutdown force-close),
+after which the extension answers `503 Service Unavailable` with `Connection: close`.
+For streamed responses, both the active-request guard (so `idleTimeoutMs` does not
+cut an active stream) and the `maxConcurrency` slot stay held until the response
+body finishes. Independently of `maxConcurrency`, the extension caps concurrent
+accepted TCP connections at `4096` when `maxConcurrency === 0`, or
+`clamp(maxConcurrency * 4, 1024, 8192)`. `0` is a risk of OOM under a flood of
+large bodies; set a limit on public servers.
 
 It has a second use — the latency tail. CPU-heavy handlers share the single PHP
 thread, so each one's latency grows with how many are being served at once, and
@@ -697,8 +717,8 @@ is specific to the server.
 | Streaming the request body | ❌ no | The extension reads the whole body, up to `maxRequestBody`, before the handler runs. |
 
 What does work: keep-alive, the handler timeout, chunked/SSE streaming, multiple
-values of one header, binary bodies, the concurrency limit, `413`/`503`/`504`,
-graceful shutdown.
+values of one header, binary bodies, the concurrency limit,
+`400`/`408`/`413`/`503`/`504`, graceful shutdown.
 
 ## Running in Docker and testing
 

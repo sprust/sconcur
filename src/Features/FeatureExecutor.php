@@ -97,20 +97,7 @@ readonly class FeatureExecutor
         $currentFlow = State::getCurrentFlow();
 
         if (!$currentFlow->isAsync) {
-            try {
-                // Detached push (empty flow key): no flow is created on the extension side and
-                // no result will ever come — same contract as the
-                // async path below, minus the fiber.
-                Extension::get()->push(
-                    flowKey: '',
-                    payload: $payload,
-                );
-            } catch (Throwable $exception) {
-                throw new TaskExecutionException(
-                    message: $exception->getMessage(),
-                    previous: $exception,
-                );
-            }
+            static::execDetached(payload: $payload);
 
             return;
         }
@@ -146,6 +133,26 @@ readonly class FeatureExecutor
             );
         } finally {
             State::clearSuspending();
+        }
+    }
+
+    /**
+     * Pushes a fire-and-forget payload directly without suspending the current fiber.
+     * Used outside async flows and during detached teardown (!canAwait()) where
+     * Fiber::suspend() would park forever because the scheduler no longer tracks the fiber.
+     */
+    public static function execDetached(PayloadInterface $payload): void
+    {
+        try {
+            Extension::get()->push(
+                flowKey: '',
+                payload: $payload,
+            );
+        } catch (Throwable $exception) {
+            throw new TaskExecutionException(
+                message: $exception->getMessage(),
+                previous: $exception,
+            );
         }
     }
 

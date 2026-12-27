@@ -240,6 +240,8 @@ readonly class SocketServer
 
         try {
             $onError($exception, $connection);
+        } catch (FlowStoppedException $stopped) {
+            throw $stopped;
         } catch (Throwable) {
             // Observability only: a failing hook must not break connection teardown.
         }

@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "sconcur"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "bytes",
  "chrono",
@@ -3120,6 +3120,7 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3129,6 +3130,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]

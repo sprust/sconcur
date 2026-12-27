@@ -133,6 +133,19 @@ pub fn built() -> Option<&'static Core> {
     unsafe { core.as_ref() }
 }
 
+/// Stops active flows/handlers and joins the logger thread during module
+/// shutdown. Does nothing if no core was built in this process (or if this
+/// process is a freshly forked child).
+pub fn shutdown() {
+    let Some(core) = built() else {
+        return;
+    };
+
+    core.handler().destroy();
+    core.replace_handler();
+    core.logger().shutdown();
+}
+
 #[cold]
 fn build() -> &'static Core {
     // A build that panicked leaves nothing half-done behind it: the pointer is

@@ -486,7 +486,7 @@ async fn dial(params: &ConnectParams, key: &ConnectionKey) -> Result<Connection,
         properties = properties.with_connection_name(params.connection_name.clone().into());
     }
 
-    let tls = match tls_config(key) {
+    let tls = match tls_config(key).await {
         Ok(tls) => tls,
         Err(reason) => return Err(dial_error(reason)),
     };
@@ -535,7 +535,7 @@ fn dial_error(reason: String) -> lapin::Error {
 /// cannot check; silently verifying anyway would fail confusingly against the
 /// self-signed broker the option exists for, and silently skipping is not
 /// something to do behind an operator's back.
-fn tls_config(key: &ConnectionKey) -> Result<OwnedTLSConfig, String> {
+async fn tls_config(key: &ConnectionKey) -> Result<OwnedTLSConfig, String> {
     if !key.secure_dial() {
         return Ok(OwnedTLSConfig::default());
     }
@@ -552,7 +552,8 @@ fn tls_config(key: &ConnectionKey) -> Result<OwnedTLSConfig, String> {
         None
     } else {
         Some(
-            std::fs::read_to_string(&key.ca_cert_path)
+            tokio::fs::read_to_string(&key.ca_cert_path)
+                .await
                 .map_err(|error| format!("could not read the CA certificate {}: {error}", key.ca_cert_path))?,
         )
     };
@@ -561,9 +562,11 @@ fn tls_config(key: &ConnectionKey) -> Result<OwnedTLSConfig, String> {
     let identity = if key.cert_path.is_empty() && key.key_path.is_empty() {
         None
     } else {
-        let pem = std::fs::read(&key.cert_path)
+        let pem = tokio::fs::read(&key.cert_path)
+            .await
             .map_err(|error| format!("could not read the client certificate {}: {error}", key.cert_path))?;
-        let private_key = std::fs::read(&key.key_path)
+        let private_key = tokio::fs::read(&key.key_path)
+            .await
             .map_err(|error| format!("could not read the client key {}: {error}", key.key_path))?;
 
         Some(OwnedIdentity::PKCS8 {

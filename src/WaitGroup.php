@@ -11,6 +11,7 @@ use RuntimeException;
 use SConcur\Exceptions\CallbackExecutionException;
 use SConcur\Exceptions\CoroutineTimeoutException;
 use SConcur\Exceptions\FlowStoppedException;
+use SConcur\Exceptions\InvalidMaxConcurrencyException;
 use SConcur\Flow\CurrentFlow;
 use SConcur\Scheduler\Coroutine;
 use SConcur\Scheduler\Scheduler;
@@ -60,6 +61,8 @@ class WaitGroup
 
     protected string $flowKey;
 
+    protected bool $stopped = false;
+
     /**
      * @param int $maxConcurrency max simultaneously live (launched, unfinished) members;
      *                            0 = unlimited (default). Extra add()s queue and launch as
@@ -70,6 +73,12 @@ class WaitGroup
      */
     protected function __construct(protected int $maxConcurrency = 0)
     {
+        if ($maxConcurrency < 0) {
+            throw new InvalidMaxConcurrencyException(
+                sprintf('WaitGroup maxConcurrency must be >= 0, got %d', $maxConcurrency),
+            );
+        }
+
         ++static::$counter;
 
         $this->flowKey = (string) static::$counter;
@@ -94,6 +103,8 @@ class WaitGroup
         // Screened before anything is built: a refusal after the member is registered would
         // leave the group with a phantom one — live, never started, and waited for for ever.
         Scheduler::assertTimeout($timeoutMs);
+
+        $this->stopped = false;
 
         $callbackKey = 'cb_' . (++static::$callbackKeyCounter);
 
@@ -127,6 +138,8 @@ class WaitGroup
             // frees and the scheduler calls fillSlots(). The timeout travels with it
             // rather than being turned into a deadline here — a callback that waited
             // out a slot would otherwise be born already expired.
+            State::retainContext($parentContextFiberId);
+
             $this->pending[$callbackKey] = [
                 'callback'             => $callback,
                 'parentContextFiberId' => $parentContextFiberId,
@@ -170,6 +183,8 @@ class WaitGroup
                 $this->markFailure($exception);
 
                 return;
+            } finally {
+                State::releaseContext($queued['parentContextFiberId']);
             }
         }
     }
@@ -254,12 +269,23 @@ class WaitGroup
      */
     public function stop(): void
     {
+        if ($this->stopped && $this->members === [] && $this->pending === []) {
+            return;
+        }
+
+        $this->stopped = true;
+
         $members = $this->members;
+        $pending = $this->pending;
 
         $this->members = [];
         $this->ready   = [];
         $this->pending = [];
         $this->failure = null;
+
+        foreach ($pending as $queued) {
+            State::releaseContext($queued['parentContextFiberId']);
+        }
 
         Scheduler::get()->clearGroupWaiter($this->flowKey);
 
@@ -280,6 +306,8 @@ class WaitGroup
             } catch (Throwable) {
                 // The unwinding callback may surface an exception; it must not
                 // prevent stopping the remaining coroutines or the flow.
+            } finally {
+                State::clearSuspending();
             }
         }
 
@@ -432,6 +460,14 @@ class WaitGroup
 
     public function __destruct()
     {
-        $this->stop();
+        if ($this->stopped && $this->members === [] && $this->pending === []) {
+            return;
+        }
+
+        try {
+            $this->stop();
+        } catch (Throwable) {
+            // Destructor safety net: do not throw (e.g. if the extension is not loaded).
+        }
     }
 }

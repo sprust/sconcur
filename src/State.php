@@ -27,7 +27,7 @@ class State
     protected static array $fiberFlows = [];
 
     /**
-     * Per-coroutine context: own key-value map by fiber id (0 = process root).
+     * Per-coroutine context: own key-value map by monotonic context id (0 = process root).
      * Created lazily on the first write; reads walk the parent chain below.
      *
      * @var array<int, array<string, mixed>>
@@ -35,14 +35,33 @@ class State
     protected static array $fiberContext = [];
 
     /**
-     * Context inheritance links: child fiber id => parent fiber id. Set when a
+     * Context inheritance links: child context id => parent context id. Set when a
      * coroutine is spawned (Scheduler::spawn / WaitGroup::add); a coroutine
-     * created outside any fiber points at ROOT_CONTEXT_ID. Drives the read-through
-     * lookup in contextFind()/contextHas().
+     * created outside any fiber points at ROOT_CONTEXT_ID. Because context ids are
+     * monotonic and never reused, fiber recycling in FiberPool can neither cross-leak
+     * context between requests nor introduce a parent cycle.
      *
      * @var array<int, int>
      */
     protected static array $fiberContextParent = [];
+
+    /**
+     * Active coroutine fiber id => monotonic context id.
+     *
+     * @var array<int, int>
+     */
+    protected static array $fiberContextId = [];
+
+    /**
+     * Reference count per non-root context id: 1 for its owning coroutine, plus 1
+     * for each live child context or deferred WaitGroup entry pointing at it. When
+     * this drops to 0 the node is freed and its parent's count is decremented.
+     *
+     * @var array<int, int>
+     */
+    protected static array $contextRefCount = [];
+
+    protected static int $contextCounter = 0;
 
     /**
      * array<$flowKey, array<$fiberId, true>>
@@ -118,33 +137,85 @@ class State
 
         unset(static::$fiberFlows[$fiberId]);
 
-        // Release this coroutine's context with the coroutine itself (the root,
-        // id 0, is never passed here, so it survives the process lifetime).
-        unset(static::$fiberContext[$fiberId], static::$fiberContextParent[$fiberId]);
+        $contextId = static::$fiberContextId[$fiberId] ?? null;
+
+        if ($contextId !== null) {
+            unset(static::$fiberContextId[$fiberId]);
+
+            static::releaseContext($contextId);
+        }
     }
 
     /**
-     * Records the context inheritance link for a freshly created coroutine: its
-     * parent is the coroutine that spawned it (ROOT_CONTEXT_ID when spawned
-     * outside any fiber). Called before the new fiber starts so its first run
-     * already sees the inherited keys.
+     * Allocates a fresh monotonic context node for a newly started coroutine and
+     * links it to $parentFiberId (the parent's monotonic context id, or
+     * ROOT_CONTEXT_ID outside any coroutine). Called before the fiber starts so
+     * its first run already sees the inherited keys.
      */
     public static function registerCoroutineContext(int $fiberId, int $parentFiberId): void
     {
-        static::$fiberContextParent[$fiberId] = $parentFiberId;
+        $contextId = ++static::$contextCounter;
+
+        static::$fiberContextId[$fiberId]       = $contextId;
+        static::$contextRefCount[$contextId]    = 1;
+        static::$fiberContextParent[$contextId] = $parentFiberId;
+
+        if ($parentFiberId !== self::ROOT_CONTEXT_ID && isset(static::$contextRefCount[$parentFiberId])) {
+            ++static::$contextRefCount[$parentFiberId];
+        }
     }
 
     /**
-     * Fiber id identifying the current coroutine's context — spl_object_id of the
-     * running fiber, or ROOT_CONTEXT_ID outside any fiber.
+     * Holds a reference to a parent context id across a deferred launch (queued
+     * WaitGroup member), so the parent's context survives until the child starts
+     * even if the parent finishes first.
+     */
+    public static function retainContext(int $contextId): void
+    {
+        if ($contextId !== self::ROOT_CONTEXT_ID && isset(static::$contextRefCount[$contextId])) {
+            ++static::$contextRefCount[$contextId];
+        }
+    }
+
+    /**
+     * Drops one reference to a context id and frees any dead ancestor chain whose
+     * reference count reaches zero.
+     */
+    public static function releaseContext(int $contextId): void
+    {
+        while ($contextId !== self::ROOT_CONTEXT_ID && isset(static::$contextRefCount[$contextId])) {
+            --static::$contextRefCount[$contextId];
+
+            if (static::$contextRefCount[$contextId] > 0) {
+                break;
+            }
+
+            $parentContextId = static::$fiberContextParent[$contextId] ?? self::ROOT_CONTEXT_ID;
+
+            unset(
+                static::$contextRefCount[$contextId],
+                static::$fiberContext[$contextId],
+                static::$fiberContextParent[$contextId],
+            );
+
+            $contextId = $parentContextId;
+        }
+    }
+
+    /**
+     * Context id identifying the current coroutine's context — the monotonic id
+     * bound to the running SConcur fiber, or ROOT_CONTEXT_ID outside any tracked
+     * coroutine.
      */
     public static function currentContextFiberId(): int
     {
         $currentFiber = Fiber::getCurrent();
 
-        return $currentFiber === null
-            ? self::ROOT_CONTEXT_ID
-            : spl_object_id($currentFiber);
+        if ($currentFiber === null) {
+            return self::ROOT_CONTEXT_ID;
+        }
+
+        return static::$fiberContextId[spl_object_id($currentFiber)] ?? self::ROOT_CONTEXT_ID;
     }
 
     /**
@@ -200,6 +271,10 @@ class State
      */
     public static function contextSet(int $fiberId, string $key, mixed $value, bool $replace): void
     {
+        if ($fiberId !== self::ROOT_CONTEXT_ID && !isset(static::$contextRefCount[$fiberId])) {
+            return;
+        }
+
         if (!$replace && array_key_exists($key, static::$fiberContext[$fiberId] ?? [])) {
             return;
         }
@@ -271,14 +346,6 @@ class State
     {
         if (isset(static::$flowFibers[$flowKey])) {
             foreach (static::$flowFibers[$flowKey] as $fiberId => $_) {
-                static::unRegisterFiber($fiberId);
-            }
-        } else {
-            foreach (static::$fiberFlows as $fiberId => $registeredFlow) {
-                if ($registeredFlow->key !== $flowKey) {
-                    continue;
-                }
-
                 static::unRegisterFiber($fiberId);
             }
         }

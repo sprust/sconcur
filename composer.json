@@ -2,7 +2,7 @@
     "name": "sconcur/sconcur",
     "description": "PHP concurrency library backed by an extension written in Rust",
     "license": "MIT",
-    "version": "0.18.2",
+    "version": "0.18.3",
     "authors": [
         {
             "name": "Pavel",
@@ -10,7 +10,7 @@
         }
     ],
     "require": {
-        "php": "^8.4",
+        "php": "~8.4.0",
         "psr/http-client": "^1.0",
         "psr/http-message": "^2.0",
         "psr/http-factory": "^1.0"

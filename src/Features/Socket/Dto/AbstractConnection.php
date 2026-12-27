@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Features\Socket\Dto;
 
 use RuntimeException;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\TaskErrorException;
 use SConcur\Exceptions\TaskExecutionException;
 use SConcur\Features\FeatureExecutor;
@@ -114,10 +115,14 @@ abstract class AbstractConnection
 
         $this->closed = true;
 
-        try {
-            FeatureExecutor::exec(payload: $this->closePayload());
-        } catch (Throwable) {
-            // The connection is already gone — nothing to close.
+        if (FeatureExecutor::canAwait()) {
+            try {
+                FeatureExecutor::exec(payload: $this->closePayload());
+            } catch (FlowStoppedException $exception) {
+                throw $exception;
+            } catch (Throwable) {
+                // The connection is already gone — nothing to close.
+            }
         }
 
         // Release the one-off sync flow that owns this connection, so an early close
@@ -130,5 +135,16 @@ abstract class AbstractConnection
     public function isClosed(): bool
     {
         return $this->closed;
+    }
+
+    public function __destruct()
+    {
+        if ($this->closed) {
+            return;
+        }
+
+        $this->closed = true;
+
+        State::releaseSyncTaskFlow($this->inboundKey);
     }
 }

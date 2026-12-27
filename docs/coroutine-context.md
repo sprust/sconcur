@@ -22,18 +22,22 @@ $context->has('user');              // is the key visible (own or inherited)
 $context->forget('user');           // remove only the local key
 ```
 
-`Context::current()` returns a `CoroutineContext` pinned to the current fiber's id
-at the moment of the call, so the reference survives this coroutine's own
-`suspend`/`resume`. In `set(string $key, mixed $value, bool $replace = false)` the
-default `replace: false` does not overwrite an existing local key.
+`Context::current()` returns a `CoroutineContext` pinned to the current coroutine's
+context id at the moment of the call, so the reference survives this coroutine's
+own `suspend`/`resume`. Context ids are monotonic and never reused — even when the
+scheduler reuses a live PHP `Fiber` via `FiberPool`, each coroutine gets a fresh
+context id and never sees a previous coroutine's state. In
+`set(string $key, mixed $value, bool $replace = false)` the default
+`replace: false` does not overwrite an existing local key.
 
 ## Semantics
 
-Binding goes by `Fiber::getCurrent()`, so every coroutine (a spawned request
-handler, each `WaitGroup` coroutine) has its own local map. Reads are read-through
-up the parent chain: the own map first, then the parent, up to the process root.
-Writes are always local, so a child may shadow a parent key without touching the
-parent or its siblings.
+Binding goes by the active coroutine registered for `Fiber::getCurrent()`, so every
+SConcur coroutine (a spawned request handler, each `WaitGroup` coroutine) has its
+own local map. An untracked fiber created directly with `new Fiber(...)` falls back
+to the root context. Reads are read-through up the parent chain: the own map first,
+then the parent, up to the process root. Writes are always local, so a child may
+shadow a parent key without touching the parent or its siblings.
 
 The parent is fixed when `Scheduler::spawn` or `WaitGroup::add` is called: it is the
 coroutine that made the call, even if a concurrency limit makes the member start
@@ -56,10 +60,12 @@ $group->waitAll();
 
 ## Lifecycle and limits
 
-The local map is created lazily (on the first `set`) and freed together with the
-coroutine, where the library drops its per-fiber accounting
-(`State::unRegisterFiber`), so N finished coroutines leave no N contexts behind;
-the root context is not removed.
+The local map is created lazily (on the first `set`) and freed once the coroutine
+and every child coroutine or queued `WaitGroup` entry referencing it have finished:
+parent contexts are reference-counted so a child outliving its parent still sees
+the inherited values, while finished subtrees leave no contexts behind; the root
+context is not removed. Writes (`set`, `forget`) to a `CoroutineContext` handle
+captured before its coroutine ended are ignored once that context is released.
 
 The environment is cooperative and single-threaded, so there are no locks.
 `find`/`has`/`set` are O(1) over the own map plus the walk up the parent chain,

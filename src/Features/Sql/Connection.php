@@ -12,6 +12,7 @@ use SConcur\Features\Sql\Payloads\ExecPayload;
 use SConcur\Features\Sql\Payloads\QueryPayload;
 use SConcur\Features\Sql\Results\ExecResult;
 use SConcur\Features\Sql\Results\RowsResult;
+use SensitiveParameter;
 
 /**
  * Shared SQL connection on top of the extension's SQL feature. A driver facade
@@ -31,6 +32,7 @@ abstract readonly class Connection
     abstract protected function getMethod(): MethodEnum;
 
     public function __construct(
+        #[SensitiveParameter]
         public string $dsn,
         ?int $timeoutMs = null,
         ?int $maxOpenConns = null,
@@ -43,10 +45,10 @@ abstract readonly class Connection
         // pool key, and the default costs nothing.
         $this->connection = new ConnectionDto(
             dsn: $dsn,
-            timeoutMs: $timeoutMs ?: 30000,
-            maxOpenConns: $maxOpenConns ?: 0,
-            maxIdleConns: $maxIdleConns ?: ($maxOpenConns ?: 0),
-            connMaxLifetimeMs: $connMaxLifetimeMs ?: 0,
+            timeoutMs: $timeoutMs ?? 30000,
+            maxOpenConns: $maxOpenConns ?? 0,
+            maxIdleConns: $maxIdleConns ?? ($maxOpenConns ?? 0),
+            connMaxLifetimeMs: $connMaxLifetimeMs ?? 0,
         );
     }
 

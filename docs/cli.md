@@ -23,24 +23,35 @@ against), so the downloaded file is guaranteed to pass the check on load. The as
 downloaded; there is no rolling `latest` release, so `.../releases/latest/download/...`
 must not be used.
 
-The only argument is the local destination path:
+Takes the local destination path (plus optional `--skip-checksum` or `--help`/`-h`):
 
 ```sh
 vendor/bin/sconcur-load ./ext             # a directory → <directory>/sconcur.so
 vendor/bin/sconcur-load ./ext/sconcur.so  # or an exact file path
 ```
 
+- Checks the runtime environment up-front: Linux, non-thread-safe (NTS) PHP 8.4,
+  `x86_64`. The prebuilt binary also requires **glibc ≥ 2.34** (Debian 12+,
+  Ubuntu 22.04+, RHEL 9+). Other platforms, PHP versions, older glibc
+  distributions (Debian 11, Ubuntu 20.04), or Alpine Linux (`musl`) must build
+  from `ext/build.sh`.
 - If the path is an existing directory, the file is saved as
   `<directory>/sconcur.so`; otherwise the argument is treated as a full file path.
-- The destination directory must exist. Write permissions are checked up-front:
-  an existing file must be overwritable, otherwise the directory must be writable.
-- The download goes into a temporary file `<path>.tmp` and is then atomically
-  renamed, so the target is never left half-written. On error or an empty response
-  the temporary file is removed.
-- GitHub redirects to the CDN are followed automatically; any status other than
-  `200` is an error with no file written.
-- Return codes: `0` — downloaded, `1` — error (missing argument, missing directory,
-  no permission, bad HTTP status, empty file). Errors go to `STDERR`.
+- The destination directory must exist and be writable (a temporary sibling file
+  is created next to the target before atomic rename); if the target file already
+  exists, it must also be writable.
+- Downloads `sconcur.so.sha256` from the same release and verifies both
+  `Content-Length` and the SHA-256 digest before atomically renaming a unique
+  temporary file into place (pass `--skip-checksum` only for older releases without
+  a `.sha256` asset). On error, truncation, or hash mismatch the temporary file is
+  removed.
+- Downloads over HTTPS with explicit TLS peer and hostname verification; GitHub
+  redirects to the CDN are followed automatically, and any status other than `200`
+  is an error with no file written. Permissions of an existing target file are
+  preserved (new files are written with mode `0644`).
+- Return codes: `0` — downloaded, `1` — error (unsupported platform, missing
+  argument, missing directory, no permission, bad HTTP status, truncated download,
+  checksum mismatch). Errors go to `STDERR`.
 
 After downloading, enable the extension with an interpreter flag:
 
@@ -70,9 +81,13 @@ COPY composer.lock ./
 
 RUN set -eux; \
     version="$(jq -r '.packages[] | select(.name=="sconcur/sconcur") | .version' composer.lock | sed 's/^v//')"; \
-    curl -fSL --connect-timeout 10 --retry 3 -4 \
-      "https://github.com/sprust/sconcur/releases/download/v${version}/sconcur.so" \
-      -o "$(php-config --extension-dir)/sconcur.so"; \
+    base="https://github.com/sprust/sconcur/releases/download/v${version}"; \
+    ext_dir="$(php-config --extension-dir)"; \
+    curl -fSL --connect-timeout 10 --retry 3 -4 "${base}/sconcur.so" -o /tmp/sconcur.so; \
+    curl -fSL --connect-timeout 10 --retry 3 -4 "${base}/sconcur.so.sha256" -o /tmp/sconcur.so.sha256; \
+    (cd /tmp && sha256sum -c sconcur.so.sha256); \
+    install -m 0644 /tmp/sconcur.so "${ext_dir}/sconcur.so"; \
+    rm -f /tmp/sconcur.so /tmp/sconcur.so.sha256; \
     echo "extension=sconcur.so" > /usr/local/etc/php/conf.d/docker-php-ext-sconcur.ini
 ```
 

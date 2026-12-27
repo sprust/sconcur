@@ -22,6 +22,7 @@ use SConcur\Features\Redis\Support\ServerCommandsTrait;
 use SConcur\Features\Redis\Support\SetCommandsTrait;
 use SConcur\Features\Redis\Support\SortedSetCommandsTrait;
 use SConcur\Features\Redis\Support\StringCommandsTrait;
+use SensitiveParameter;
 
 /**
  * A Redis connection on top of the extension's Redis feature.
@@ -65,6 +66,7 @@ readonly class Connection
      *                                    replaced; 0 keeps it for the life of the process
      */
     public function __construct(
+        #[SensitiveParameter]
         public string $dsn,
         ?int $timeoutMs = null,
         ?int $poolSize = null,

@@ -6,6 +6,7 @@ namespace SConcur\Features\Amqp;
 
 use Closure;
 use SConcur\Exceptions\Amqp\InvalidRetryException;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Features\Sleeper\Sleeper;
 use Throwable;
 
@@ -66,6 +67,8 @@ readonly class RetrySchedule
                 $call();
 
                 return;
+            } catch (FlowStoppedException $stopped) {
+                throw $stopped;
             } catch (Throwable $failure) {
                 if (!static::isRetryable($failure, $retryable) || $attempt >= $retries) {
                     throw $failure;

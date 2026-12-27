@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SConcur\Features\HttpClient;
 
+use SConcur\Exceptions\HttpClient\InvalidHttpClientOptionException;
+
 /**
  * Per-request tuning for the HTTP client. All timeouts are in milliseconds. A single
  * instance is shared by every request a HttpClient sends.
@@ -51,5 +53,23 @@ readonly class HttpClientOptions
         public bool $streamRequestBody = false,
         public bool $throwOnToStringError = true,
     ) {
+        foreach ([
+            'requestTimeoutMs'        => $requestTimeoutMs,
+            'connectTimeoutMs'        => $connectTimeoutMs,
+            'responseHeaderTimeoutMs' => $responseHeaderTimeoutMs,
+            'maxResponseBody'         => $maxResponseBody,
+            'maxRedirects'            => $maxRedirects,
+            'chunkSize'               => $chunkSize,
+            'maxIdleConns'            => $maxIdleConns,
+            'maxIdleConnsPerHost'     => $maxIdleConnsPerHost,
+            'idleConnTimeoutMs'       => $idleConnTimeoutMs,
+            'tlsHandshakeTimeoutMs'   => $tlsHandshakeTimeoutMs,
+        ] as $name => $value) {
+            if ($value < 0) {
+                throw new InvalidHttpClientOptionException(
+                    sprintf('HttpClientOptions::$%s must be >= 0, got %d', $name, $value),
+                );
+            }
+        }
     }
 }

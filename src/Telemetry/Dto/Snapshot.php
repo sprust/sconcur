@@ -38,8 +38,8 @@ readonly class Snapshot
             return null;
         }
 
-        $name = (string) ($data['name'] ?? '');
-        $pid  = (int) ($data['pid'] ?? 0);
+        $name = is_string($data['name'] ?? null) ? $data['name'] : '';
+        $pid  = is_int($data['pid'] ?? null) || is_numeric($data['pid'] ?? null) ? (int) $data['pid'] : 0;
 
         if ($name === '' || $pid <= 0) {
             return null;
@@ -50,12 +50,12 @@ readonly class Snapshot
         return new self(
             name: $name,
             pid: $pid,
-            updatedAtMs: (int) ($data['updatedAtMs'] ?? 0),
-            startedAtMs: (int) ($data['startedAtMs'] ?? 0),
-            uptimeSeconds: (float) ($data['uptimeSeconds'] ?? 0),
+            updatedAtMs: is_numeric($data['updatedAtMs'] ?? null) ? (int) $data['updatedAtMs'] : 0,
+            startedAtMs: is_numeric($data['startedAtMs'] ?? null) ? (int) $data['startedAtMs'] : 0,
+            uptimeSeconds: is_numeric($data['uptimeSeconds'] ?? null) ? (float) $data['uptimeSeconds'] : 0.0,
             memory: $memory,
-            cpuPercent: (float) ($data['cpuPercent'] ?? 0),
-            runtimeTasks: (int) ($data['runtimeTasks'] ?? 0),
+            cpuPercent: is_numeric($data['cpuPercent'] ?? null) ? (float) $data['cpuPercent'] : 0.0,
+            runtimeTasks: is_numeric($data['runtimeTasks'] ?? null) ? (int) $data['runtimeTasks'] : 0,
             requests: is_array($data['requests'] ?? null) ? Requests::fromArray($data['requests']) : null,
             connections: is_array($data['connections'] ?? null) ? Connections::fromArray($data['connections']) : null,
             consumers: is_array($data['consumers'] ?? null) ? Consumers::fromArray($data['consumers']) : null,

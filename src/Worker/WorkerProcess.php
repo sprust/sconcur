@@ -24,6 +24,13 @@ abstract class WorkerProcess
      */
     protected const int MAX_LINE_BYTES = 1_048_576;
 
+    /**
+     * Maximum bytes drained from one pipe per supervision tick, so a noisy worker
+     * flooding stdout/stderr cannot starve signal handling, watchdog checks, or OOM
+     * the master process.
+     */
+    protected const int MAX_READ_BYTES_PER_TICK = 262_144;
+
     /** @var resource|null */
     protected mixed $stdoutPipe = null;
 
@@ -300,7 +307,14 @@ abstract class WorkerProcess
 
         $data = '';
 
-        while (($chunk = fread($pipe, 65536)) !== false && $chunk !== '') {
+        while (strlen($data) < self::MAX_READ_BYTES_PER_TICK) {
+            $remaining = self::MAX_READ_BYTES_PER_TICK - strlen($data);
+            $chunk     = fread($pipe, min(65536, $remaining));
+
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+
             $data .= $chunk;
         }
 

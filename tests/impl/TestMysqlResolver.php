@@ -141,6 +141,6 @@ class TestMysqlResolver
 
     protected static function getDsn(): string
     {
-        return static::$dsn ??= static::buildDsn(parameters: 'parseTime=true');
+        return static::$dsn ??= static::buildDsn(parameters: 'parseTime=true&tls=false');
     }
 }

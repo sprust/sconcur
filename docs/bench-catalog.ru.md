@@ -4,8 +4,7 @@
 
 Все бенчмарки, soak-тесты и инструменты профилирования репозитория, разложенные так же,
 как лежат файлы, с командой запуска и тем, для чего каждый нужен. Числа, которые они
-дают, — в [бенчмарках](benchmarks.ru.md) и [нагрузочном тестировании](load-testing.ru.md);
-как читать soak — в [.ai/soak-analysis.md](../.ai/soak-analysis.md).
+дают, — в [бенчмарках](benchmarks.ru.md) и [нагрузочном тестировании](load-testing.ru.md).
 
 ## Перед запуском
 
@@ -28,7 +27,7 @@
 
 Скрипты по одной операции работают на одном стенде (`lib/benchmarker.php`) и печатают
 три режима рядом: native (обычный драйвер или функция PHP), sync (фича SConcur вне
-`WaitGroup`) и async (те же вызовы веером в `WaitGroup`). Они принимают
+`WaitGroup`) и async (те же вызовы одновременно в `WaitGroup`). Они принимают
 `c="<вызовы> <лог>"`: число вызовов на режим (по умолчанию 5) и `1`, чтобы печатать
 каждый вызов. Скрипты баз данных работают с засеянным набором из 100 000 строк
 (`SCONCUR_BENCH_DATASET`, его выставляет `db/runs.sh`), у каждого режима свой диапазон id.
@@ -50,8 +49,8 @@ tests/benchmarks/
 │   ├── sleeper.php                   make bench-sleeper c="<вызовы> <лог>"
 │   │                                 сны по 1 мс: Sleeper вне WaitGroup и внутри неё
 │   ├── fan-out.php                   make bench-fan-out
-│   │                                 цена члена широкого веера по обе стороны буфера на
-│   │                                 1024 результата, путь обратного давления
+│   │                                 цена члена при массовом параллельном запуске по обе
+│   │                                 стороны буфера на 1024 результата (ожидание при заполнении)
 │   ├── nested-fan-out.php            make bench-nested-fan-out
 │   │                                 цена члена WaitGroup, созданной в корутине
 │   ├── coordination-profile.php      make bench-coordination
@@ -146,14 +145,14 @@ tests/benchmarks/
 │   │   ├── make bench-http-load-stats-empty   ROUTE=/ и PIN_SERVERS=group: потолок
 │   │   ├── make bench-http-load-stats-big     ROUTE=/big/$(BODY_BYTES): цена тела ответа
 │   │   └── make bench-http-load-soak          MODE=soak: 10 мин, тренд и наклон RSS
-│   ├── rr-load-stats.sh              make bench-rr-load-stats[-empty|-soak]  (хост, wrk)
-│   │                                 тот же стенд против RoadRunner на нативных драйверах;
-│   │                                 make bench-rr-sconcur-load-stats: SConcur в его воркерах;
-│   │                                 make rr-serve: только сервер, на переднем плане
-│   ├── swoole-load-stats.sh          make bench-swoole-load-stats[-empty|-soak]  (хост, wrk)
-│   │                                 то же против Swoole; make bench-swoole-coro-load-stats:
-│   │                                 его собственный веер корутин; make swoole-serve: только
-│   │                                 сервер, на переднем плане
+│   ├── rr-load-stats.sh              make bench-rr-load-stats[-empty] / make bench-rr-load-soak
+│   │                                 (хост, wrk): тот же стенд против RoadRunner на нативных
+│   │                                 драйверах; make bench-rr-sconcur-load-stats: SConcur в его
+│   │                                 воркерах; make rr-serve: только сервер, на переднем плане
+│   ├── swoole-load-stats.sh          make bench-swoole-load-stats[-empty] / make bench-swoole-load-soak
+│   │                                 (хост, wrk): то же против Swoole;
+│   │                                 make bench-swoole-coro-load-stats: одновременные корутины
+│   │                                 Swoole; make swoole-serve: только сервер, на переднем плане
 │   ├── nginx-proxy.sh                nginx перед пулом с DISTINCT_PORTS, балансировка на
 │   │                                 каждый запрос (эксперимент с диспетчеризацией,
 │   │                                 bench-docs --proxy)
@@ -170,7 +169,7 @@ tests/benchmarks/
 │   ├── throughput.php                make bench-ws-throughput: ping-обмены в секунду
 │   ├── server-io.php                 make bench-ws-server-io
 │   ├── server-cpu.php                make bench-ws-server-cpu
-│   ├── load-stats.sh                 make bench-ws-load-stats[-empty|-soak]
+│   ├── load-stats.sh                 make bench-ws-load-stats[-empty] / make bench-ws-load-soak
 │   │                                 сообщение "all" под нагрузкой, воркер на ядро, с
 │   │                                 замерами CPU, памяти и RSS воркеров
 │   └── ws-load/                      генератор нагрузки WebSocket (Rust), его собирает load-stats.sh
@@ -210,11 +209,12 @@ ext/bench/
 │                                     добавляет переход в PHP (l1; l2 с файбером на запрос, l2f
 │                                     с отправкой со стека файбера), в мкс CPU на запрос;
 │                                     запускает load-stats.sh с --ladder
-└── loadclient.py                     второй клиент нагрузки, чтобы проверить числа wrk
+├── loadclient.py                     второй клиент нагрузки, чтобы проверить числа wrk
+└── (Rust-микробенч)                  make ext-bench-push: цена этапов push внутри ext/
 
 профилирование (docker-compose.profiling.yml)
 ├── make profile-build / profile-up / profile-down   образ с perf и excimer
-├── make profile-perf c=<скрипт>      perf по стеку C, файл свёрнутых стеков
+├── make profile-perf c=<скрипт>      perf по стеку C (пишет /tmp/sconcur-perf.data и печатает топ-60 отчёта)
 ├── make profile-php c=<скрипт>       excimer по стеку PHP
 ├── make profile-perf-check           разрешает ли хост perf
 └── make profile-verify               образ не урезан и несёт оба профилировщика

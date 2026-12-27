@@ -27,10 +27,11 @@ shared port (a [`SO_REUSEPORT`](http-server.md#scaling-across-cores-so_reuseport
 socket per worker) lands in one of them — so
 statistics cannot be collected by polling a single socket. Instead each worker
 connects to the collector's unix socket (brought up by the master in
-`runtimeDir`) on its first push, one interval after it starts (and again after a
-failed write), and sends its snapshot there once a second as a length-prefix frame. The
-master is the sole consumer: it holds the last snapshot of each worker in memory
-(keyed by connection) and serves the pool sum on a separate port.
+`runtimeDir` with `umask(0177)` and mode `0600`) on its first push, one interval
+after it starts (and again after a failed write), and sends its snapshot there once
+a second as a length-prefix frame (max `64 KiB`). The master is the sole consumer:
+it caps concurrent collector connections at `256`, holds the last snapshot of each
+worker in memory (keyed by connection), and serves the pool sum on a separate port.
 
 A worker holds exactly one connection whatever mix it runs. A process that serves
 WebSocket connections and consumes a queue at the same time reports both sections in
@@ -95,11 +96,19 @@ Everything is on the master's `panelPort`.
 - `GET /api/stats` — the pool aggregate. The format follows `Accept`:
   `application/json` → JSON, `text/html` → HTML, anything else (no header, `*/*`,
   `text/plain`) → Prometheus metrics.
-- `GET /` — the live HTML panel (meta-refresh every 2 s; the link carries the
-  token).
-- `GET /events` — an SSE stream: one JSON aggregate a second.
+- `GET /` — the live HTML panel (meta-refresh every 2 s without embedding the token
+  in the page body; responses carry `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, and
+  `X-Frame-Options: DENY`).
+- `GET /events` — an SSE stream: one JSON aggregate a second (with
+  `Cache-Control: no-cache`, `Referrer-Policy: no-referrer`, and
+  `X-Content-Type-Options: nosniff`).
 - Authorization — `Authorization: Bearer <token>`, compared in constant time; for
   the browser `?token=<token>` is also accepted.
+- Resource limits: at most `64` concurrent panel clients, `16 KiB` max HTTP request
+  size, and a `1 MiB` per-client write buffer (slow clients exceeding it are
+  dropped). Non-SSE clients that do not send a complete request within 5 seconds are
+  disconnected so unauthenticated slow connections cannot exhaust the client cap.
 - A wrong or missing token gives `404` (not `401`, to avoid revealing the
   endpoint), as does any other path; a non-`GET` method with a valid token gives
   `405`.
@@ -114,6 +123,7 @@ Under the master two parameters are enough; the rest is derived from `runtimeDir
 |---|---|---|
 | `panelPort` | panel/endpoint port; needed together with the token | `0` (off) |
 | `adminToken` | endpoint token; needed together with the port | empty (off) |
+| `panelHost` | bind address for the panel HTTP listener (`0.0.0.0` to expose externally) | `127.0.0.1` |
 
 The worker reads its part from env (the master sets it; set it by hand only when
 running without a master):
@@ -192,7 +202,8 @@ does.
 
 `snapshotAgeMs` is computed by the master's own clock from the moment the frame
 was received, so it does not depend on clock skew; a live connection with no fresh
-snapshot for longer than 15 s flags the worker `hung`. That catches a wedged worker
+snapshot for longer than 15 s flags the worker `hung`, and after 60 s of silence
+the collector closes and evicts the connection. That catches a wedged worker
 runtime (the pusher task itself stalled), not a stuck request handler — the
 pusher is independent and keeps sending snapshots as long as the extension's runtime is
 alive.

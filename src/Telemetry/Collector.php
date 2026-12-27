@@ -29,12 +29,13 @@ class Collector
     protected const int MAX_FRAME_BYTES = 65_536;
 
     /**
-     * Cap on concurrently accepted worker connections. A pool has one connection per
-     * worker (≈ cores), so this is generous headroom; it bounds the listener against a
-     * misbehaving local peer opening connections without pushing (the socket is 0600,
-     * same-uid only, but the cap keeps the failure mode finite rather than unbounded).
+     * Cap on concurrently accepted worker connections. Kept well below glibc's
+     * FD_SETSIZE (1024) because TelemetryRuntime uses stream_select() alongside
+     * PanelServer clients and supervised worker pipes.
      */
-    protected const int MAX_CONNECTIONS = 1_024;
+    protected const int MAX_CONNECTIONS = 256;
+
+    protected const float DEFAULT_IDLE_TIMEOUT_SECONDS = 60.0;
 
     /** @var null|resource the unix listener, or null until start() */
     protected $listener = null;
@@ -45,6 +46,9 @@ class Collector
     /** @var array<int, string> connection id => unconsumed inbound buffer */
     protected array $buffers = [];
 
+    /** @var array<int, int> connection id => monotonic hrtime(true) of last activity */
+    protected array $lastActivityNs = [];
+
     /**
      * @param null|Closure(string): void $logError
      */
@@ -52,6 +56,7 @@ class Collector
         protected readonly string $socketPath,
         protected readonly Store $store,
         protected readonly ?Closure $logError = null,
+        protected readonly float $idleTimeoutSeconds = self::DEFAULT_IDLE_TIMEOUT_SECONDS,
     ) {
     }
 
@@ -66,7 +71,15 @@ class Collector
             @unlink($this->socketPath);
         }
 
-        $listener = @stream_socket_server('unix://' . $this->socketPath, $errno, $errstr);
+        // Restrict umask around bind so the unix socket is created 0600 from birth
+        // with no TOCTOU permission window before chmod().
+        $previousUmask = umask(0o177);
+
+        try {
+            $listener = @stream_socket_server('unix://' . $this->socketPath, $errno, $errstr);
+        } finally {
+            umask($previousUmask);
+        }
 
         if ($listener === false) {
             $this->log(sprintf('telemetry collector bind %s failed: %s', $this->socketPath, $errstr));
@@ -125,6 +138,24 @@ class Collector
         $this->readConnection($stream);
     }
 
+    /**
+     * Drops accepted unix-socket peers that stay silent past idleTimeoutSeconds.
+     */
+    public function sweepIdleConnections(int $nowNs): void
+    {
+        if ($this->idleTimeoutSeconds <= 0.0 || $this->lastActivityNs === []) {
+            return;
+        }
+
+        $limitNs = (int) ($this->idleTimeoutSeconds * 1_000_000_000);
+
+        foreach ($this->lastActivityNs as $id => $lastNs) {
+            if ($nowNs - $lastNs >= $limitNs) {
+                $this->dropConnection($id);
+            }
+        }
+    }
+
     public function stop(): void
     {
         foreach ($this->connections as $id => $connection) {
@@ -170,8 +201,9 @@ class Collector
 
             $id = (int) $connection;
 
-            $this->connections[$id] = $connection;
-            $this->buffers[$id]     = '';
+            $this->connections[$id]    = $connection;
+            $this->buffers[$id]        = '';
+            $this->lastActivityNs[$id] = hrtime(true);
         }
     }
 
@@ -187,6 +219,10 @@ class Collector
             $this->dropConnection($id);
 
             return;
+        }
+
+        if ($chunk !== '') {
+            $this->lastActivityNs[$id] = hrtime(true);
         }
 
         $this->buffers[$id] .= $chunk;
@@ -241,7 +277,7 @@ class Collector
             fclose($this->connections[$id]);
         }
 
-        unset($this->connections[$id], $this->buffers[$id]);
+        unset($this->connections[$id], $this->buffers[$id], $this->lastActivityNs[$id]);
 
         $this->store->remove($id);
     }

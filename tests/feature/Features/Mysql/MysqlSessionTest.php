@@ -163,6 +163,16 @@ class MysqlSessionTest extends BaseTestCase
         self::assertSame('1', (string) $rows[0]['value']);
     }
 
+    public function testTlsSkipVerifyNegotiatesSsl(): void
+    {
+        $rows = $this->connect(parameters: 'tls=skip-verify')->fetchAll(
+            sql: "SHOW SESSION STATUS LIKE 'Ssl_cipher'",
+        );
+
+        self::assertNotEmpty($rows);
+        self::assertNotSame('', (string) ($rows[0]['Value'] ?? ''));
+    }
+
     protected function connect(string $parameters = ''): Connection
     {
         return new Connection(

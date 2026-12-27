@@ -911,7 +911,11 @@ been settled.
 
 A handler that throws is reported through the optional `onError` callback (without
 one, it is logged) and costs one message, not the worker: the runtime refuses the
-delivery and the next message is handled as usual.
+delivery and the next message is handled as usual. If `onError` itself throws, that
+exception is logged and the delivery is still refused (except `FlowStoppedException`,
+which always propagates so shutdown or coroutine timeout unwinds cleanly). Channel
+close, consumer cancel and connection teardown are each bounded by a 5-second timeout
+in the extension.
 
 The constructor's parameters; `QueueConsumer::fromArgs($argv)` takes the same as
 `--name=value` flags, for a script that runs one consumer on its own:

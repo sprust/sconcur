@@ -10,8 +10,9 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use SConcur\Connection\Extension;
-use SConcur\Exceptions\HttpServer\InvalidHandlerResponseException;
 use SConcur\Exceptions\FlowStoppedException;
+use SConcur\Exceptions\HttpServer\InvalidHandlerResponseException;
+use SConcur\Exceptions\HttpServer\InvalidRequestException;
 use SConcur\Exceptions\HttpServer\RequestBodyTooLargeException;
 use SConcur\Features\FeatureExecutor;
 use SConcur\Features\HttpServer\Dto\LazyHeadersRequest;
@@ -261,10 +262,29 @@ readonly class HttpServer
         ResponseFactoryInterface $responseFactory,
         array $data,
     ): void {
-        [$requestId, $request] = self::decodeRequest(
-            serverRequestFactory: $serverRequestFactory,
-            data: $data,
-        );
+        try {
+            [$requestId, $request] = self::decodeRequest(
+                serverRequestFactory: $serverRequestFactory,
+                data: $data,
+            );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
+        } catch (Throwable) {
+            $requestId = (string) ($data['rid'] ?? '');
+
+            if ($requestId !== '') {
+                FeatureExecutor::execNoResult(
+                    payload: RespondPayload::full(
+                        requestId: $requestId,
+                        status: 400,
+                        headers: ['Content-Type' => ['text/plain; charset=utf-8']],
+                        body: 'Bad Request',
+                    ),
+                );
+            }
+
+            return;
+        }
 
         $response = self::resolveResponse(
             handler: $handler,
@@ -286,12 +306,30 @@ readonly class HttpServer
         // (the groupless spawn drops it), so awaiting the result only cost a
         // park/wake round-trip per request.
         if ($body->getSize() !== null) {
+            try {
+                $bodyContent = $body->__toString();
+            } catch (FlowStoppedException $exception) {
+                throw $exception;
+            } catch (Throwable $exception) {
+                $fallback = self::handleError($onError, $responseFactory, $exception, $request);
+                $response = $fallback;
+
+                try {
+                    $bodyContent = $fallback->getBody()->__toString();
+                } catch (FlowStoppedException $stopped) {
+                    throw $stopped;
+                } catch (Throwable) {
+                    $response    = self::plainResponse($responseFactory, 500, 'Internal Server Error');
+                    $bodyContent = 'Internal Server Error';
+                }
+            }
+
             FeatureExecutor::execNoResult(
                 payload: RespondPayload::full(
                     requestId: $requestId,
                     status: $response->getStatusCode(),
                     headers: $response->getHeaders(),
-                    body: (string) $body,
+                    body: $bodyContent,
                 ),
             );
         } else {
@@ -345,9 +383,15 @@ readonly class HttpServer
             self::notifyOnError($onError, $exception, $request);
         } finally {
             try {
-                FeatureExecutor::exec(
-                    payload: RespondPayload::end($requestId),
-                );
+                if (FeatureExecutor::canAwait()) {
+                    FeatureExecutor::exec(
+                        payload: RespondPayload::end($requestId),
+                    );
+                } else {
+                    FeatureExecutor::execDetached(
+                        payload: RespondPayload::end($requestId),
+                    );
+                }
             } catch (Throwable) {
                 // Best-effort stream teardown: if the connection is already gone
                 // (aborted/timed out) the end write fails — nothing left to do, and
@@ -378,7 +422,18 @@ readonly class HttpServer
         $proto      = (string) ($data['pr'] ?? '');
         $remoteAddr = (string) ($data['ra'] ?? '');
 
-        $uri = 'http://' . ($host !== '' ? $host : 'localhost') . ($path !== '' ? $path : '/');
+        if ($host !== '' && preg_match('/[\x00-\x20\x7f@\/?#\\\\]/', $host) === 1) {
+            throw new InvalidRequestException(sprintf('Invalid Host header: %s', $host));
+        }
+
+        $asteriskTarget = $path === '*';
+        $uriPath        = ($path === '' || $asteriskTarget) ? '/' : $path;
+
+        if ($uriPath[0] !== '/') {
+            $uriPath = '/' . $uriPath;
+        }
+
+        $uri = 'http://' . ($host !== '' ? $host : 'localhost') . $uriPath;
 
         if ($query !== '') {
             $uri .= '?' . $query;
@@ -396,6 +451,10 @@ readonly class HttpServer
                 remoteAddr: $remoteAddr,
             ),
         );
+
+        if ($asteriskTarget) {
+            $request = $request->withRequestTarget('*');
+        }
 
         $protocolVersion = str_starts_with($proto, 'HTTP/') ? substr($proto, 5) : $proto;
 
@@ -541,6 +600,8 @@ readonly class HttpServer
                 if ($custom instanceof ResponseInterface) {
                     return $custom;
                 }
+            } catch (FlowStoppedException $stopped) {
+                throw $stopped;
             } catch (Throwable) {
                 // The error hook itself failed: still answer the client with a 500.
             }
@@ -587,6 +648,8 @@ readonly class HttpServer
 
         try {
             $onError($exception, $request);
+        } catch (FlowStoppedException $stopped) {
+            throw $stopped;
         } catch (Throwable) {
             // Observability only: a failing hook must not break stream teardown.
         }
