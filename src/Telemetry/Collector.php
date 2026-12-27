@@ -66,7 +66,15 @@ class Collector
             @unlink($this->socketPath);
         }
 
-        $listener = @stream_socket_server('unix://' . $this->socketPath, $errno, $errstr);
+        // Restrict umask around bind so the unix socket is created 0600 from birth
+        // with no TOCTOU permission window before chmod().
+        $previousUmask = umask(0o177);
+
+        try {
+            $listener = @stream_socket_server('unix://' . $this->socketPath, $errno, $errstr);
+        } finally {
+            umask($previousUmask);
+        }
 
         if ($listener === false) {
             $this->log(sprintf('telemetry collector bind %s failed: %s', $this->socketPath, $errstr));

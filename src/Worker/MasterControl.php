@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SConcur\Worker;
 
+use SConcur\Exceptions\Worker\RuntimePathException;
+
 /**
  * A running master as another process sees it, by the runtime directory and name it was
  * started with: whether it runs, what it reports, and how to stop it. Neither takes a
@@ -39,10 +41,12 @@ class MasterControl
             return false;
         }
 
-        $handle = fopen($path, 'ce');
+        $handle = @fopen($path, 'ce');
 
         if ($handle === false) {
-            return false;
+            throw new RuntimePathException(
+                message: 'Cannot open lock file to check master state: ' . $path,
+            );
         }
 
         $acquired = flock($handle, LOCK_EX | LOCK_NB);

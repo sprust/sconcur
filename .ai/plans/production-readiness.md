@@ -74,17 +74,17 @@
 
 ## Блок 6 — WorkerMaster и Telemetry (`PanelServer`, `Collector`, `WorkerProcess`, `MasterControl`)
 
-- [ ] `src/Worker/WorkerProcess.php`: ограничить объём чтения в `readAvailable()` за один тик (защита `WorkerMaster` от зависания и OOM при шумном воркере).
-- [ ] `src/Worker/WorkerMaster.php`: при неожиданном исключении в `runSupervisor()` останавливать и собирать уже запущенных воркеров; создавать `runtimeDir` с правами `0o700`.
-- [ ] `src/Telemetry/Collector.php`: выставлять `umask(0o177)` вокруг `stream_socket_server()` (устранение TOCTOU-окна прав unix-сокета).
-- [ ] `src/Telemetry/PanelServer.php`, `src/Telemetry/Render/HtmlRenderer.php`, `src/Worker/WorkerMaster.php`:
+- [x] `src/Worker/WorkerProcess.php`: ограничить объём чтения в `readAvailable()` за один тик (защита `WorkerMaster` от зависания и OOM при шумном воркере).
+- [x] `src/Worker/WorkerMaster.php`: при неожиданном исключении в `runSupervisor()` останавливать и собирать уже запущенных воркеров; создавать `runtimeDir` с правами `0o700`.
+- [x] `src/Telemetry/Collector.php`: выставлять `umask(0o177)` вокруг `stream_socket_server()` (устранение TOCTOU-окна прав unix-сокета).
+- [x] `src/Telemetry/PanelServer.php`, `src/Telemetry/Render/HtmlRenderer.php`, `src/Worker/WorkerMaster.php`:
   - добавить параметр `panelHost` (по умолчанию `127.0.0.1` для безопасного старта);
   - добавить таймаут чтения/простоя для клиентских соединений;
   - обрабатывать `$written === 0` в `onWritable()` как разрыв (устранение 100% CPU spin);
   - убрать plaintext-токен из `<meta http-equiv="refresh">` URL.
-- [ ] `src/Worker/MasterControl.php`: корректно обрабатывать ошибку прав доступа при `fopen` в `isRunning()`.
-- [ ] `src/Telemetry/Render/PrometheusRenderer.php`: исправить тип метрики `sconcur_group_watchdog_kills_total` с `gauge` на `counter`.
-- [ ] Добавить PHPUnit-тесты для `WorkerProcess`, `PanelServer`, `Collector`, `PrometheusRenderer`.
+- [x] `src/Worker/MasterControl.php`: корректно обрабатывать ошибку прав доступа при `fopen` в `isRunning()`.
+- [x] `src/Telemetry/Render/PrometheusRenderer.php`: исправить тип метрики `sconcur_group_watchdog_kills_total` с `gauge` на `counter`.
+- [x] Добавить PHPUnit-тесты для `WorkerProcess`, `PanelServer`, `Collector`, `PrometheusRenderer`.
 
 ## Блок 7 — Дистрибуция, CI, версии, документация и полный `make check`
 

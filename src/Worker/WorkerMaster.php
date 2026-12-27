@@ -12,6 +12,7 @@ use SConcur\Exceptions\Worker\RuntimePathException;
 use SConcur\Process\ProcessControl;
 use SConcur\Process\ProcessSignalEnum;
 use SConcur\Telemetry\TelemetryRuntime;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -115,8 +116,10 @@ class WorkerMaster
         protected readonly int $rotateDays = 3,
         protected readonly LogTarget $logTo = LogTarget::File,
         protected readonly int $panelPort = 0,
+        #[SensitiveParameter]
         protected readonly string $adminToken = '',
         protected readonly ?Closure $onWatchdogEvent = null,
+        protected readonly string $panelHost = '127.0.0.1',
     ) {
         // The name is a path component (lock/state/log file prefix) and a glob pattern for
         // log pruning, so it is kept to a safe charset — no "/", no glob meta.
@@ -252,6 +255,8 @@ class WorkerMaster
 
             $this->supervise();
         } finally {
+            $this->stopRemainingWorkers();
+
             $this->telemetry?->stop();
 
             if ($restoreSignals !== null) {
@@ -396,7 +401,7 @@ class WorkerMaster
 
     protected function ensureWritableDir(string $directory): void
     {
-        if (!is_dir($directory) && !@mkdir($directory, 0o775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0o700, true) && !is_dir($directory)) {
             throw new RuntimePathException(
                 message: 'Cannot create directory: ' . $directory,
             );
@@ -406,6 +411,56 @@ class WorkerMaster
             throw new RuntimePathException(
                 message: 'Directory is not writable: ' . $directory,
             );
+        }
+    }
+
+    /**
+     * Safety-net cleanup if an unexpected exception escapes spawnAll() or supervise():
+     * signals and reaps any workers still alive so no orphan processes are left behind.
+     */
+    protected function stopRemainingWorkers(): void
+    {
+        $hasLive = false;
+
+        foreach ($this->pools as $pool) {
+            if (!$pool->allSlotsEmpty()) {
+                $hasLive = true;
+
+                break;
+            }
+        }
+
+        if (!$hasLive) {
+            return;
+        }
+
+        foreach ($this->pools as $pool) {
+            $pool->signalAll(ProcessSignalEnum::Terminate);
+        }
+
+        $deadlineNs = hrtime(true) + 2_000_000_000;
+
+        while (hrtime(true) < $deadlineNs) {
+            $allEmpty = true;
+
+            foreach ($this->pools as $pool) {
+                $pool->reapAndLog(stopping: true);
+
+                if (!$pool->allSlotsEmpty()) {
+                    $allEmpty = false;
+                }
+            }
+
+            if ($allEmpty) {
+                return;
+            }
+
+            usleep(20_000);
+        }
+
+        foreach ($this->pools as $pool) {
+            $pool->signalAll(ProcessSignalEnum::Kill);
+            $pool->reapAndLog(stopping: true);
         }
     }
 
@@ -621,6 +676,7 @@ class WorkerMaster
                     message: $message,
                 );
             },
+            panelHost: $this->panelHost,
         );
 
         $this->telemetry->start();

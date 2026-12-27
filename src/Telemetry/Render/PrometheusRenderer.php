@@ -138,22 +138,22 @@ class PrometheusRenderer
             return '';
         }
 
-        /** @var array<int, array{0: string, 1: string, 2: callable(GroupAggregate): string}> $metrics */
+        /** @var array<int, array{0: string, 1: string, 2: string, 3: callable(GroupAggregate): string}> $metrics */
         $metrics = [
-            ['sconcur_group_workers', 'Live workers in the group.', fn(GroupAggregate $group): string => (string) $group->workersTotal],
-            ['sconcur_group_workers_hung', 'Workers of the group flagged hung.', fn(GroupAggregate $group): string => (string) $group->workersHung],
-            ['sconcur_group_watchdog_kills_total', 'Workers of the group the watchdog killed, since the master started.', fn(GroupAggregate $group): string => (string) $group->watchdogKills],
-            ['sconcur_group_cpu_percent', 'CPU usage summed over the group.', fn(GroupAggregate $group): string => $this->float($group->totals->cpuPercent)],
-            ['sconcur_group_memory_rss_bytes', 'Resident set size summed over the group.', fn(GroupAggregate $group): string => (string) $group->totals->memory->rssBytes],
-            ['sconcur_group_memory_pss_bytes', 'Proportional set size summed over the group.', fn(GroupAggregate $group): string => (string) $group->totals->memory->pssBytes],
-            ['sconcur_group_memory_swap_pss_bytes', 'Proportional share of swap summed over the group.', fn(GroupAggregate $group): string => (string) $group->totals->memory->swapPssBytes],
-            ['sconcur_group_runtime_tasks', 'Live tasks in the extension runtime, summed over the group.', fn(GroupAggregate $group): string => (string) $group->totals->runtimeTasks],
+            ['sconcur_group_workers', 'Live workers in the group.', 'gauge', fn(GroupAggregate $group): string => (string) $group->workersTotal],
+            ['sconcur_group_workers_hung', 'Workers of the group flagged hung.', 'gauge', fn(GroupAggregate $group): string => (string) $group->workersHung],
+            ['sconcur_group_watchdog_kills_total', 'Workers of the group the watchdog killed, since the master started.', 'counter', fn(GroupAggregate $group): string => (string) $group->watchdogKills],
+            ['sconcur_group_cpu_percent', 'CPU usage summed over the group.', 'gauge', fn(GroupAggregate $group): string => $this->float($group->totals->cpuPercent)],
+            ['sconcur_group_memory_rss_bytes', 'Resident set size summed over the group.', 'gauge', fn(GroupAggregate $group): string => (string) $group->totals->memory->rssBytes],
+            ['sconcur_group_memory_pss_bytes', 'Proportional set size summed over the group.', 'gauge', fn(GroupAggregate $group): string => (string) $group->totals->memory->pssBytes],
+            ['sconcur_group_memory_swap_pss_bytes', 'Proportional share of swap summed over the group.', 'gauge', fn(GroupAggregate $group): string => (string) $group->totals->memory->swapPssBytes],
+            ['sconcur_group_runtime_tasks', 'Live tasks in the extension runtime, summed over the group.', 'gauge', fn(GroupAggregate $group): string => (string) $group->totals->runtimeTasks],
         ];
 
         $output = '';
 
-        foreach ($metrics as [$metricName, $help, $value]) {
-            $output .= $this->header($metricName, $help, 'gauge');
+        foreach ($metrics as [$metricName, $help, $type, $value]) {
+            $output .= $this->header($metricName, $help, $type);
 
             foreach ($aggregate->groups as $group) {
                 $labels = '{name="' . $name . '",group="' . $this->escapeLabel($group->name) . '"}';

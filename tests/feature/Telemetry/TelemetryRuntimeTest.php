@@ -486,6 +486,106 @@ class TelemetryRuntimeTest extends TestCase
         fclose($occupier);
     }
 
+    public function testIdleUnauthenticatedPanelClientIsDroppedAfterReadTimeout(): void
+    {
+        $socketPath = $this->directory . '/t.sock';
+
+        $runtime = new TelemetryRuntime(
+            socketPath: $socketPath,
+            panelPort: 0,
+            adminToken: 'secret',
+            name: 'srv',
+            clientReadTimeoutSeconds: 0.08,
+        );
+
+        $runtime->start();
+
+        self::assertTrue($runtime->isEnabled());
+
+        $port = $runtime->panelPort();
+
+        // Slowloris peer opens TCP and sends an incomplete request.
+        $slowClient = stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $errstr, 1.0);
+
+        self::assertIsResource($slowClient);
+
+        fwrite($slowClient, "GET /api/stats HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+
+        // Poll past the 80ms read timeout so PanelServer sweeps the idle peer.
+        $deadline = microtime(true) + 0.3;
+
+        while (microtime(true) < $deadline) {
+            $runtime->poll(15_000);
+        }
+
+        // The slow client's socket must have been closed by the server (EOF).
+        stream_set_blocking($slowClient, false);
+
+        $remainder = fread($slowClient, 16);
+        $closed    = $remainder === false || ($remainder === '' && feof($slowClient));
+
+        fclose($slowClient);
+
+        self::assertTrue($closed, 'Expected idle panel client to be disconnected after read timeout');
+
+        // Normal authenticated requests keep working.
+        [$status] = $this->httpGet($port, '/api/stats', ['Authorization: Bearer secret'], $runtime);
+
+        self::assertSame(200, $status);
+
+        $runtime->stop();
+    }
+
+    public function testPanelHtmlDoesNotEmbedBearerTokenInMetaRefresh(): void
+    {
+        $socketPath = $this->directory . '/t.sock';
+
+        $runtime = $this->startedRuntime($socketPath);
+        $port    = $runtime->panelPort();
+
+        [$status, $body] = $this->httpGet($port, '/', ['Authorization: Bearer secret'], $runtime);
+
+        self::assertSame(200, $status);
+        self::assertStringContainsString('<meta http-equiv="refresh" content="2">', $body);
+        self::assertStringNotContainsString('secret', $body);
+
+        $runtime->stop();
+    }
+
+    public function testGroupWatchdogKillsMetricIsEmittedAsCounter(): void
+    {
+        $socketPath = $this->directory . '/t.sock';
+
+        $runtime = $this->startedRuntime($socketPath);
+        $port    = $runtime->panelPort();
+
+        $runtime->recordWatchdogKill('http');
+
+        $worker = stream_socket_client('unix://' . $socketPath, $errno, $errstr, 1.0);
+
+        self::assertIsResource($worker);
+
+        $body = (string) json_encode([
+            't' => 'snapshot',
+            's' => ['name' => 'http', 'pid' => 4242, 'updatedAtMs' => (int) (microtime(true) * 1000)],
+        ]);
+
+        fwrite($worker, pack('N', strlen($body)) . $body);
+        fflush($worker);
+
+        for ($tick = 0; $tick < 5; $tick++) {
+            $runtime->poll(20_000);
+        }
+
+        [$status, $metrics] = $this->httpGet($port, '/api/stats', ['Authorization: Bearer secret'], $runtime);
+
+        fclose($worker);
+        $runtime->stop();
+
+        self::assertSame(200, $status);
+        self::assertStringContainsString('# TYPE sconcur_group_watchdog_kills_total counter', $metrics);
+    }
+
     /**
      * Starts a runtime on a panel port the kernel picks (panelPort(): int tells which),
      * never on one this process probed and released first: a probed port is only free

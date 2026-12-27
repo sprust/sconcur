@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Telemetry;
 
 use Closure;
+use SensitiveParameter;
 
 /**
  * The telemetry control plane embedded in the worker master: a unix-socket collector
@@ -50,10 +51,13 @@ class TelemetryRuntime
     public function __construct(
         string $socketPath,
         int $panelPort,
+        #[SensitiveParameter]
         string $adminToken,
         string $name,
         int $masterStartedAtMs = 0,
         ?Closure $logError = null,
+        string $panelHost = '127.0.0.1',
+        float $clientReadTimeoutSeconds = 5.0,
     ) {
         $this->store            = new Store();
         $this->masterMetrics    = new MasterMetrics($masterStartedAtMs);
@@ -72,6 +76,8 @@ class TelemetryRuntime
             masterMetrics: $this->masterMetrics,
             watchdogCounters: $this->watchdogCounters,
             logError: $logError,
+            host: $panelHost,
+            clientReadTimeoutSeconds: $clientReadTimeoutSeconds,
         );
     }
 
@@ -136,6 +142,8 @@ class TelemetryRuntime
 
             return;
         }
+
+        $this->panel->sweepIdleClients(hrtime(true));
 
         $nowMs = (int) (microtime(true) * 1000);
 
