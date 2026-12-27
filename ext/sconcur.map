@@ -1,0 +1,7 @@
+{
+    global:
+        get_module;
+        sconcur_module_entry;
+    local:
+        *;
+};

@@ -6,12 +6,12 @@
 
 ## Блок 1 — C-клей, жизненный цикл preemption и изоляция символов `.so`
 
-- [ ] `ext/sconcur.c`: разоружать preemption и освобождать `sconcur_preemption_callback` в `PHP_RSHUTDOWN_FUNCTION` (устранение UAF между `RSHUTDOWN` и `MSHUTDOWN` / в PHP-FPM).
-- [ ] `ext/src/lib.rs`: пробуждать и завершать (`join`) поток `sconcur-preempt` через `Condvar` при `preemptionDisarm()` (устранение гонки с `dlclose()`).
-- [ ] `ext/sconcur.c`: добавить проверки `response == NULL` в `PHP_FUNCTION(ping)` и `PHP_FUNCTION(version)` перед `RETVAL_STRING`.
-- [ ] `ext/sconcur.c`: валидировать/ограничивать преобразования `zend_long` → `int` (`quantum_ms`, `timeout_ms`, `max_results`) и брать GC-ссылку на `HashTable` в `sconcur_table_iterate()` на время итерации (защита от реэнтерабельности lazy-инициализаторов PHP 8.4).
-- [ ] `ext/build.sh`: скрыть внутренние символы `sconcur.so` через linker version script (экспортировать только `get_module` и `sconcur_module_entry`), добавить `-Wl,-z,relro,-z,now` и `strip --strip-unneeded`.
-- [ ] Добавить Rust-тесты для `preemptionArm`/`preemptionDisarm` (повторный цикл и чистое завершение потока) и проверить экспортируемые символы `ext/build/sconcur.so`.
+- [x] `ext/sconcur.c`: разоружать preemption и освобождать `sconcur_preemption_callback` в `PHP_RSHUTDOWN_FUNCTION` (устранение UAF между `RSHUTDOWN` и `MSHUTDOWN` / в PHP-FPM).
+- [x] `ext/src/lib.rs`: пробуждать и завершать (`join`) поток `sconcur-preempt` через `Condvar` при `preemptionDisarm()` (устранение гонки с `dlclose()`).
+- [x] `ext/sconcur.c`: добавить проверки `response == NULL` в `PHP_FUNCTION(ping)` и `PHP_FUNCTION(version)` перед `RETVAL_STRING`.
+- [x] `ext/sconcur.c`: валидировать/ограничивать преобразования `zend_long` → `int` (`quantum_ms`, `timeout_ms`, `max_results`) и брать GC-ссылку на `HashTable` в `sconcur_table_iterate()` на время итерации (защита от реэнтерабельности lazy-инициализаторов PHP 8.4).
+- [x] `ext/build.sh`: скрыть внутренние символы `sconcur.so` через linker version script (экспортировать только `get_module` и `sconcur_module_entry`), добавить `-Wl,-z,relro,-z,now` и `strip --strip-unneeded`.
+- [x] Добавить Rust-тесты для `preemptionArm`/`preemptionDisarm` (повторный цикл и чистое завершение потока) и проверить экспортируемые символы `ext/build/sconcur.so`.
 
 ## Блок 2 — Ядро PHP runtime: `State`, `Scheduler`, `WaitGroup`
 

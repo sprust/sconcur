@@ -26,7 +26,7 @@ mod types;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dto::{Key, Message, Result, Value};
@@ -656,18 +656,109 @@ fn guarded<T>(fallback: impl FnOnce() -> T, body: impl FnOnce() -> T) -> T {
 
 static PHP_PARKED_IN_WAIT: AtomicBool = AtomicBool::new(false);
 
-/// Serializes arm/disarm against each other; the value the ticker reads is the
-/// atomic below, so the ticker never takes a lock.
-fn preemption_lock() -> &'static Mutex<()> {
-    static PREEMPTION: OnceLock<Mutex<()>> = OnceLock::new();
-
-    PREEMPTION.get_or_init(|| Mutex::new(()))
+struct PreemptionState {
+    generation: u64,
+    owner_pid: u32,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Bumped by every arm and disarm. A ticker whose generation no longer matches
-/// exits, so a re-arm cannot leave two tickers running and a disarm needs no
-/// channel to stop one.
-static PREEMPTION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct PreemptionControl {
+    state: Mutex<PreemptionState>,
+    wake: Condvar,
+}
+
+fn preemption_control() -> &'static PreemptionControl {
+    static PREEMPTION: OnceLock<PreemptionControl> = OnceLock::new();
+
+    PREEMPTION.get_or_init(|| PreemptionControl {
+        state: Mutex::new(PreemptionState {
+            generation: 0,
+            owner_pid: 0,
+            handle: None,
+        }),
+        wake: Condvar::new(),
+    })
+}
+
+fn preemption_stop_locked(control: &PreemptionControl) {
+    let handle = {
+        let mut state = control.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.generation = state.generation.wrapping_add(1);
+        control.wake.notify_all();
+
+        let same_process = state.owner_pid == std::process::id();
+        let handle = state.handle.take();
+
+        if same_process { handle } else { None }
+    };
+
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+}
+
+fn preemption_arm_with(quantum_ms: c_int, on_tick: impl Fn() + Send + 'static) {
+    let control = preemption_control();
+
+    preemption_stop_locked(control);
+
+    let interval = Duration::from_millis(quantum_ms.max(1) as u64);
+
+    let mut state = control.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    state.generation = state.generation.wrapping_add(1);
+    state.owner_pid = std::process::id();
+
+    let generation = state.generation;
+
+    // A plain OS thread, not a runtime task: it must keep ticking while the
+    // runtime is idle, and wakes immediately on disarm/shutdown via the
+    // condvar so it joins cleanly before dlclose().
+    let spawned = std::thread::Builder::new()
+        .name("sconcur-preempt".to_string())
+        .spawn(move || {
+            loop {
+                let deadline = Instant::now() + interval;
+
+                let mut guard = control.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                loop {
+                    if guard.generation != generation {
+                        return;
+                    }
+
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+
+                    if remaining.is_zero() {
+                        break;
+                    }
+
+                    let (next_guard, _) = control
+                        .wake
+                        .wait_timeout(guard, remaining)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard = next_guard;
+                }
+
+                drop(guard);
+
+                // PHP is parked inside a blocking wait export: no PHP code
+                // is running, so an interrupt could not be serviced anyway.
+                if PHP_PARKED_IN_WAIT.load(Ordering::Acquire) {
+                    continue;
+                }
+
+                on_tick();
+            }
+        });
+
+    if let Ok(handle) = spawned {
+        state.handle = Some(handle);
+    }
+}
 
 fn begin_blocking_wait() {
     PHP_PARKED_IN_WAIT.store(true, Ordering::Release);
@@ -967,45 +1058,14 @@ pub extern "C" fn amqpReopenConsumer(flow_key: *const c_char, channel_id: *const
 #[unsafe(no_mangle)]
 pub extern "C" fn preemptionArm(quantum_ms: c_int) {
     guarded(|| (), || {
-        let _lock = preemption_lock().lock().unwrap();
-
-        let generation = PREEMPTION_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-
-        let interval = Duration::from_millis(quantum_ms.max(1) as u64);
-
-        // A plain OS thread, not a runtime task: it must keep ticking while the
-        // runtime is idle, and it does nothing but an atomic store into the PHP
-        // VM's interrupt flag.
-        std::thread::Builder::new()
-            .name("sconcur-preempt".to_string())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(interval);
-
-                    // A disarm, or a re-arm that replaced this ticker.
-                    if PREEMPTION_GENERATION.load(Ordering::Acquire) != generation {
-                        return;
-                    }
-
-                    // PHP is parked inside a blocking wait export: no PHP code
-                    // is running, so an interrupt could not be serviced anyway.
-                    if PHP_PARKED_IN_WAIT.load(Ordering::Acquire) {
-                        continue;
-                    }
-
-                    unsafe { sconcur_request_vm_interrupt() };
-                }
-            })
-            .ok();
+        preemption_arm_with(quantum_ms, || unsafe { sconcur_request_vm_interrupt() });
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn preemptionDisarm() {
     guarded(|| (), || {
-        let _lock = preemption_lock().lock().unwrap();
-
-        PREEMPTION_GENERATION.fetch_add(1, Ordering::AcqRel);
+        preemption_stop_locked(preemption_control());
     })
 }
 
@@ -1080,4 +1140,65 @@ pub extern "C" fn version() -> *mut c_char {
     guarded(std::ptr::null_mut, || {
         malloc_cstring(VERSION)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn test_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    #[test]
+    fn preemption_disarm_wakes_and_joins_promptly() {
+        let _serial = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ticks);
+
+        // Long quantum so a sleep-based loop would hang for 60 s instead of joining at once.
+        preemption_arm_with(60_000, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+
+        let started = Instant::now();
+        preemption_stop_locked(preemption_control());
+
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "disarm took {:?}, expected immediate wakeup and join",
+            started.elapsed()
+        );
+        assert_eq!(ticks.load(Ordering::Relaxed), 0);
+
+        let state = preemption_control().state.lock().unwrap();
+        assert!(state.handle.is_none());
+    }
+
+    #[test]
+    fn preemption_rearm_ticks_and_stops_cleanly() {
+        let _serial = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ticks);
+
+        preemption_arm_with(5, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+
+        std::thread::sleep(Duration::from_millis(40));
+        preemption_stop_locked(preemption_control());
+
+        let count_after_stop = ticks.load(Ordering::Relaxed);
+        assert!(count_after_stop >= 1, "expected at least one tick");
+
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(
+            ticks.load(Ordering::Relaxed),
+            count_after_stop,
+            "ticker kept firing after disarm"
+        );
+    }
 }

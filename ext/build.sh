@@ -29,9 +29,16 @@ gcc -O2 -fPIC -std=gnu11 -c sconcur.c -o build/sconcur.o -Iinclude $PHP_INCLUDES
 # it. -ldl/-lm/-lpthread are what the Rust standard library asks for; the PHP
 # symbols the glue uses are resolved at dlopen time against the running binary,
 # so the shared object is deliberately left with them undefined.
+#
+# --version-script hides every internal C/Rust symbol so only PHP's module entry
+# points are exported globally, avoiding symbol collisions under RTLD_GLOBAL.
 gcc -shared -o build/sconcur.so \
   build/sconcur.o \
   target/release/libsconcur_core.a \
+  -Wl,--version-script=sconcur.map \
+  -Wl,-z,relro,-z,now \
   -lpthread -ldl -lm
+
+strip --strip-unneeded build/sconcur.so
 
 echo "built: $(ls -la build/sconcur.so | awk '{print $5" bytes"}')"
