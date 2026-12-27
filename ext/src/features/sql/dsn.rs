@@ -114,6 +114,10 @@ pub fn mysql_dsn(dsn: &str) -> Result<MysqlDsn, String> {
         Some(index) => {
             let open = rest.find('(').ok_or("malformed mysql dsn: ')' without '('")?;
 
+            if open >= index {
+                return Err("malformed mysql dsn: ')' before '('".to_string());
+            }
+
             (&rest[..open], &rest[open + 1..index], &rest[index + 1..])
         }
         None => match rest.find('/') {
@@ -497,5 +501,13 @@ mod tests {
     fn a_variable_the_driver_owns_is_refused() {
         assert!(mysql_dsn("root@tcp(host:3306)/db?character_set_client=latin1").is_err());
         assert!(mysql_dsn("root@tcp(host:3306)/db?NAMES=latin1").is_err());
+    }
+
+    #[test]
+    fn a_closing_paren_before_an_opening_one_is_refused_without_panicking() {
+        let error = mysql_dsn("user@)tcp(host:3306)/db").unwrap_err();
+
+        assert!(error.contains("')' before '('"), "{error}");
+        assert!(mysql_dsn("user@host/db?a=)&b=(").is_err());
     }
 }

@@ -21,6 +21,10 @@ class MysqlTest extends BaseAsyncTestCase
         parent::setUp();
 
         $this->connection = TestMysqlResolver::getConnection();
+
+        // Warm up the pool before timing concurrent sleeps so cold TCP/TLS handshake
+        // latency is not counted against query concurrency.
+        $this->connection->fetchAll(sql: 'SELECT 1');
     }
 
     protected function on_1_start(): void

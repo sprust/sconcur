@@ -249,6 +249,59 @@ class PgsqlErrorTest extends BaseTestCase
         self::assertSame([['name' => 'seven']], $rows);
     }
 
+    public function testTrailingLineCommentWithBindingsStillExecutes(): void
+    {
+        $rows = $this->connection->fetchAll(
+            sql: 'SELECT $1::int AS val -- trailing comment',
+            bindings: [42],
+        );
+
+        self::assertSame([['val' => 42]], $rows);
+    }
+
+    public function testFailedParameterizedQueriesDoNotLeakPreparedStatements(): void
+    {
+        $host     = $_ENV['POSTGRES_HOST'];
+        $port     = $_ENV['POSTGRES_PORT'];
+        $database = $_ENV['POSTGRES_DB'];
+        $user     = $_ENV['POSTGRES_USER'];
+        $password = $_ENV['POSTGRES_PASSWORD'];
+
+        $connection = new Connection(
+            dsn: "postgres://$user:$password@$host:$port/$database?sslmode=disable&application_name=sconcur_dealloc_test",
+            maxOpenConns: 1,
+            maxIdleConns: 1,
+        );
+
+        for ($index = 0; $index < 5; $index++) {
+            $exception = $this->catch(static function () use ($connection): void {
+                $connection->fetchAll(
+                    sql: 'SELECT 1 / $1::int',
+                    bindings: [0],
+                );
+            });
+
+            self::assertNotNull($exception);
+        }
+
+        $rows = $connection->fetchAll(
+            sql: "SELECT count(*) AS leaked FROM pg_prepared_statements WHERE name LIKE 'sconcur_%'",
+        );
+
+        self::assertSame([['leaked' => 0]], $rows);
+    }
+
+    public function testRowsResultIsNotValidBeforeRewind(): void
+    {
+        $result = $this->connection->query(sql: 'SELECT 1 AS a');
+
+        self::assertFalse($result->valid());
+
+        $rows = iterator_to_array($result, preserve_keys: false);
+
+        self::assertSame([['a' => 1]], $rows);
+    }
+
     protected function catch(callable $callback): ?Throwable
     {
         try {

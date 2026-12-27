@@ -33,13 +33,13 @@
 
 ## Блок 4 — SQL (MySQL и PostgreSQL): TLS, `pg_simple`, DSN и транзакции
 
-- [ ] `ext/Cargo.toml`, `ext/Cargo.lock`: включить `tls-rustls-ring-webpki` для `sqlx`.
-- [ ] `ext/src/features/sql/pg_simple.rs`: устранить утечку сессионных `PREPARE` на ошибках `EXECUTE`, исправить перенос строки перед `; EXECUTE` (чтобы `--`-комментарий не глотал выполнение), исправить экранирование `Binding::Bytes` и сложность `dollar_quote`.
-- [ ] `ext/src/features/sql/dsn.rs`: исправить панику парсера MySQL DSN при `)` до `(`.
-- [ ] `ext/src/features/sql/rows_state.rs`: привести ошибку look-ahead к единому формату `err_factory.by_text()`.
-- [ ] `src/Features/Sql/Transaction.php`: проверять `FeatureExecutor::canAwait()` при очистке и не маскировать исходное исключение `commit()`/`rollback()` в `finally`.
-- [ ] `src/Features/Sql/Results/RowsResult.php`: исправить `valid()` до `rewind()` и пропуск пустых промежуточных батчей.
-- [ ] Добавить Rust-тесты и PHPUnit-тесты (невалидный MySQL DSN, PG `PREPARE` при ошибках и `--`-комментариях, `RowsResult`).
+- [x] `ext/Cargo.toml`, `ext/Cargo.lock`: включить `tls-rustls-ring-webpki` для `sqlx`.
+- [x] `ext/src/features/sql/pg_simple.rs`: устранить утечку сессионных `PREPARE` на ошибках `EXECUTE`, исправить перенос строки перед `; EXECUTE` (чтобы `--`-комментарий не глотал выполнение), исправить экранирование `Binding::Bytes` и сложность `dollar_quote`.
+- [x] `ext/src/features/sql/dsn.rs`: исправить панику парсера MySQL DSN при `)` до `(`.
+- [x] `ext/src/features/sql/rows_state.rs`: привести ошибку look-ahead к единому формату `err_factory.by_text()`.
+- [x] `src/Features/Sql/Transaction.php`: проверять `FeatureExecutor::canAwait()` при очистке и не маскировать исходное исключение `commit()`/`rollback()` в `finally`.
+- [x] `src/Features/Sql/Results/RowsResult.php`: исправить `valid()` до `rewind()` и пропуск пустых промежуточных батчей.
+- [x] Добавить Rust-тесты и PHPUnit-тесты (невалидный MySQL DSN, PG `PREPARE` при ошибках и `--`-комментариях, `RowsResult`).
 
 ## Блок 5 — Клиенты и фичи: HTTP Client, Socket/WS, AMQP, Redis, MongoDB, Files
 

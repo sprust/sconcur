@@ -290,10 +290,19 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
         Driver::Pgsql(pool) => {
             // Executed as a bare &str: sqlx's Execute for &str reports no
             // arguments, which is what sends this down the simple protocol.
-            let statement = match pg_simple::statement(sql, bindings) {
-                Ok(statement) => statement,
+            let prepared = match pg_simple::statement(sql, bindings) {
+                Ok(prepared) => prepared,
                 Err(error) => {
                     let _ = sender.send(RowMessage::Error(error)).await;
+
+                    return;
+                }
+            };
+
+            let mut connection = match pool.acquire().await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    let _ = sender.send(RowMessage::Error(format!("query error: {error}"))).await;
 
                     return;
                 }
@@ -302,30 +311,57 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
             // The simple protocol runs every statement the string holds, bindings or
             // not (they are literals by now), so the end of each one is watched
             // for here exactly as on MySQL's text protocol.
-            let mut stream = pool.fetch_many(sqlx::raw_sql(AssertSqlSafe(statement.as_str())));
             let mut sent_columns = false;
             let mut result_set_ended = false;
+            let mut deferred_error: Option<String> = None;
 
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(Either::Left(_)) => result_set_ended = sent_columns,
-                    Ok(Either::Right(row)) => {
-                        if result_set_ended {
-                            let _ = sender.send(RowMessage::Error(MULTI_RESULT_SET.to_string())).await;
+            {
+                let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())));
 
-                            return;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(Either::Left(_)) => result_set_ended = sent_columns,
+                        Ok(Either::Right(row)) => {
+                            if result_set_ended {
+                                deferred_error = Some(MULTI_RESULT_SET.to_string());
+
+                                break;
+                            }
+
+                            if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
+                                deferred_error = Some(String::new());
+
+                                break;
+                            }
                         }
+                        Err(error) => {
+                            deferred_error = Some(format!("query error: {error}"));
 
-                        if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
-                            return;
+                            // Drain until ReadyForQuery so sqlx leaves the connection clean
+                            // for the DEALLOCATE below.
+                            while stream.next().await.is_some() {}
+
+                            break;
                         }
-                    }
-                    Err(error) => {
-                        let _ = sender.send(RowMessage::Error(format!("query error: {error}"))).await;
-
-                        return;
                     }
                 }
+            }
+
+            if let Some(error_text) = deferred_error {
+                if let Some(name) = &prepared.name {
+                    // Run DEALLOCATE before sending RowMessage::Error so the caller
+                    // cannot cancel/drop this task before session cleanup finishes.
+                    let deallocate = format!("DEALLOCATE {name}");
+                    let _ = (&mut *connection)
+                        .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
+                        .await;
+                }
+
+                if !error_text.is_empty() {
+                    let _ = sender.send(RowMessage::Error(error_text)).await;
+                }
+
+                return;
             }
 
             if !sent_columns {
@@ -425,9 +461,12 @@ async fn pump_transaction(
                 }
             }
         }
-        TxHandle::Pgsql(transaction) => {
-            let statement = match pg_simple::statement(sql, bindings) {
-                Ok(statement) => statement,
+        TxHandle::Pgsql {
+            connection,
+            pending_deallocate,
+        } => {
+            let prepared = match pg_simple::statement(sql, bindings) {
+                Ok(prepared) => prepared,
                 Err(error) => {
                     let _ = sender.send(RowMessage::Error(error)).await;
 
@@ -435,30 +474,50 @@ async fn pump_transaction(
                 }
             };
 
-            let mut stream =
-                (&mut **transaction).fetch_many(sqlx::raw_sql(AssertSqlSafe(statement.as_str())));
-            let mut result_set_ended = false;
+            let mut deferred_error: Option<String> = None;
 
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(Either::Left(_)) => result_set_ended = sent_columns,
-                    Ok(Either::Right(row)) => {
-                        if result_set_ended {
-                            let _ = sender.send(RowMessage::Error(MULTI_RESULT_SET.to_string())).await;
+            {
+                let mut stream =
+                    (&mut **connection).fetch_many(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())));
+                let mut result_set_ended = false;
 
-                            return;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(Either::Left(_)) => result_set_ended = sent_columns,
+                        Ok(Either::Right(row)) => {
+                            if result_set_ended {
+                                deferred_error = Some(MULTI_RESULT_SET.to_string());
+
+                                break;
+                            }
+
+                            if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
+                                deferred_error = Some(String::new());
+
+                                break;
+                            }
                         }
+                        Err(error) => {
+                            deferred_error = Some(format!("query error: {error}"));
 
-                        if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
-                            return;
+                            while stream.next().await.is_some() {}
+
+                            break;
                         }
-                    }
-                    Err(error) => {
-                        let _ = sender.send(RowMessage::Error(format!("query error: {error}"))).await;
-
-                        return;
                     }
                 }
+            }
+
+            if let Some(error_text) = deferred_error {
+                if let Some(name) = prepared.name {
+                    pending_deallocate.push(name);
+                }
+
+                if !error_text.is_empty() {
+                    let _ = sender.send(RowMessage::Error(error_text)).await;
+                }
+
+                return;
             }
         }
     }
@@ -489,14 +548,26 @@ pub async fn exec_on_pool(
             Ok((outcome.rows_affected() as i64, outcome.last_insert_id() as i64))
         }
         Driver::Pgsql(pool) => {
-            let statement = pg_simple::statement(&sql, &bindings)?;
+            let prepared = pg_simple::statement(&sql, &bindings)?;
+            let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
 
-            let outcome = pool
-                .execute(sqlx::raw_sql(AssertSqlSafe(statement.as_str())))
-                .await
-                .map_err(|error| error.to_string())?;
+            let outcome = (&mut *connection)
+                .execute(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())))
+                .await;
 
-            Ok((outcome.rows_affected() as i64, 0))
+            match outcome {
+                Ok(done) => Ok((done.rows_affected() as i64, 0)),
+                Err(error) => {
+                    if let Some(name) = prepared.name {
+                        let deallocate = format!("DEALLOCATE {name}");
+                        let _ = (&mut *connection)
+                            .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
+                            .await;
+                    }
+
+                    Err(error.to_string())
+                }
+            }
         }
     }
 }
@@ -527,15 +598,26 @@ pub async fn exec_on_transaction(
 
             Ok((outcome.rows_affected() as i64, outcome.last_insert_id() as i64))
         }
-        TxHandle::Pgsql(transaction) => {
-            let statement = pg_simple::statement(&sql, &bindings)?;
+        TxHandle::Pgsql {
+            connection,
+            pending_deallocate,
+        } => {
+            let prepared = pg_simple::statement(&sql, &bindings)?;
 
-            let outcome = (&mut **transaction)
-                .execute(sqlx::raw_sql(AssertSqlSafe(statement.as_str())))
-                .await
-                .map_err(|error| error.to_string())?;
+            let outcome = (&mut **connection)
+                .execute(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())))
+                .await;
 
-            Ok((outcome.rows_affected() as i64, 0))
+            match outcome {
+                Ok(done) => Ok((done.rows_affected() as i64, 0)),
+                Err(error) => {
+                    if let Some(name) = prepared.name {
+                        pending_deallocate.push(name);
+                    }
+
+                    Err(error.to_string())
+                }
+            }
         }
     }
 }
@@ -565,12 +647,18 @@ pub async fn begin_transaction(driver: Driver, params: &BeginParams) -> Result<T
             Ok(TxHandle::Mysql(transaction))
         }
         Driver::Pgsql(pool) => {
-            let transaction = pool
-                .begin_with(AssertSqlSafe(pg_begin_statement(params)))
+            let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+            let begin_sql = pg_begin_statement(params);
+
+            (&mut *connection)
+                .execute(sqlx::raw_sql(AssertSqlSafe(begin_sql.as_str())))
                 .await
                 .map_err(|error| error.to_string())?;
 
-            Ok(TxHandle::Pgsql(transaction))
+            Ok(TxHandle::Pgsql {
+                connection,
+                pending_deallocate: Vec::new(),
+            })
         }
     }
 }

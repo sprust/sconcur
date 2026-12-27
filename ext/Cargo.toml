@@ -63,6 +63,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 # columns cannot be rendered the way the Go build renders them.
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
+    "tls-rustls-ring-webpki",
     "mysql",
     # 0.9 moved the RSA key exchange behind a feature of its own, off by default.
     # Without it a MySQL 8 server refuses the connection outright: its default

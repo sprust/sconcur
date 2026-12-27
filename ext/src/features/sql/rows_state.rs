@@ -105,7 +105,9 @@ impl StateContract for RowsState {
                         Some(RowMessage::Columns(columns)) => {
                             *self.columns.lock().unwrap() = columns;
                         }
-                        Some(RowMessage::Error(text)) => return self.error(text),
+                        Some(RowMessage::Error(text)) => {
+                            return self.error(self.err_factory.by_text(&text));
+                        }
                         None => return self.batch(&rows, false),
                     }
 

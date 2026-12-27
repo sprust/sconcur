@@ -41,17 +41,30 @@ use super::values::Binding;
 /// stricter than it needs to be and costs one relaxed increment.
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// A statement ready for PostgreSQL's simple query protocol. When `name` is
+/// `Some`, the SQL wraps the query in `PREPARE`/`EXECUTE`/`DEALLOCATE` under
+/// that session-scoped name; callers must run `DEALLOCATE {name}` on the same
+/// connection if `EXECUTE` fails or is cancelled before `DEALLOCATE` runs.
+pub struct PreparedStatement {
+    pub sql: String,
+    pub name: Option<String>,
+}
+
 /// The statement to send. Without parameters the caller's SQL travels as it is;
 /// with them it is wrapped in the PREPARE/EXECUTE/DEALLOCATE above.
 ///
-/// All three run in one round trip, and the simple protocol wraps a multi
-/// statement batch in a single implicit transaction — so a failure rolls the
-/// PREPARE back with it and no name is left behind on the connection.
-pub fn statement(sql: &str, bindings: &[Binding]) -> Result<String, String> {
+/// A newline separates `{trimmed}` from `; EXECUTE` so a trailing single-line
+/// `-- comment` in the caller's SQL cannot comment out the EXECUTE/DEALLOCATE.
+/// In PostgreSQL `PREPARE` is session-scoped (not rolled back on error), so the
+/// caller must deallocate `PreparedStatement::name` on failure or early drop.
+pub fn statement(sql: &str, bindings: &[Binding]) -> Result<PreparedStatement, String> {
     let trimmed = sql.trim().trim_end_matches(';');
 
     if bindings.is_empty() {
-        return Ok(trimmed.to_string());
+        return Ok(PreparedStatement {
+            sql: trimmed.to_string(),
+            name: None,
+        });
     }
 
     let name = format!("sconcur_{}", SEQUENCE.fetch_add(1, Ordering::Relaxed));
@@ -63,9 +76,12 @@ pub fn statement(sql: &str, bindings: &[Binding]) -> Result<String, String> {
         .collect::<Result<Vec<_>, String>>()?
         .join(", ");
 
-    Ok(format!(
-        "PREPARE {name} AS {trimmed}; EXECUTE {name}({arguments}); DEALLOCATE {name};"
-    ))
+    Ok(PreparedStatement {
+        sql: format!(
+            "PREPARE {name} AS {trimmed}\n; EXECUTE {name}({arguments}); DEALLOCATE {name};"
+        ),
+        name: Some(name),
+    })
 }
 
 /// One binding as a literal EXECUTE will accept.
@@ -105,30 +121,59 @@ fn literal(binding: &Binding, index: usize) -> Result<String, String> {
             }
             false => dollar_quote(text),
         },
-        // Hex is the one encoding that is safe by construction: the literal holds
-        // nothing but hex digits, whatever the bytes were. It also lifts the NUL
-        // byte limit the text form has — bytea is the only place a PHP string of
-        // arbitrary bytes has always belonged.
+        // Escape-string hex (`E'\\x...'::bytea`) works identically whether
+        // `standard_conforming_strings` is on or off, and lifts the NUL limit.
         Binding::Bytes(bytes) => {
             let hex = bytes
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
 
-            format!("'\\x{hex}'::bytea")
+            format!("E'\\\\x{hex}'::bytea")
         }
     })
 }
 
-/// Wraps a value in a dollar quoted literal, with a tag the value does not
-/// contain. The tag grows until it is absent rather than being chosen at random:
-/// the check is what makes the quoting safe, so it is the check that has to be
-/// exhaustive, and a loop over a value is cheaper than convincing a reader that
-/// a random tag cannot collide.
+/// Wraps a value in a dollar quoted literal, choosing a tag `$sc...$` strictly
+/// longer than any `$sc+$` run present in `text` in a single O(N) pass.
 fn dollar_quote(text: &str) -> String {
-    let mut tag = String::from("sc");
+    let bytes = text.as_bytes();
+    let mut max_c_run: usize = 0;
+    let mut index: usize = 0;
 
-    while text.contains(&format!("${tag}$")) {
+    while index + 3 < bytes.len() {
+        if bytes[index] == b'$' && bytes[index + 1] == b's' && bytes[index + 2] == b'c' {
+            let mut run = 1;
+            let mut cursor = index + 3;
+
+            while cursor < bytes.len() && bytes[cursor] == b'c' {
+                run += 1;
+                cursor += 1;
+            }
+
+            if cursor < bytes.len() && bytes[cursor] == b'$' {
+                if run > max_c_run {
+                    max_c_run = run;
+                }
+
+                index = cursor;
+
+                continue;
+            }
+
+            index = cursor;
+
+            continue;
+        }
+
+        index += 1;
+    }
+
+    let c_count = max_c_run + 1;
+    let mut tag = String::with_capacity(1 + c_count);
+    tag.push('s');
+
+    for _ in 0..c_count {
         tag.push('c');
     }
 
@@ -145,19 +190,24 @@ mod tests {
 
     #[test]
     fn a_statement_without_bindings_travels_unwrapped() {
-        assert_eq!(statement("SELECT 1", &[]).unwrap(), "SELECT 1");
-        assert_eq!(statement("  SELECT 1;  ", &[]).unwrap(), "SELECT 1");
+        let plain = statement("SELECT 1", &[]).unwrap();
+        assert_eq!(plain.sql, "SELECT 1");
+        assert!(plain.name.is_none());
+
+        let trimmed = statement("  SELECT 1;  ", &[]).unwrap();
+        assert_eq!(trimmed.sql, "SELECT 1");
+        assert!(trimmed.name.is_none());
     }
 
     /// The caller's SQL is not parsed, so a `$1` of theirs inside a string stays
     /// theirs — the reason this wraps the statement rather than substituting
     /// placeholders into it.
     fn wrapped(sql: &str, bindings: &[Binding]) -> String {
-        let rendered = statement(sql, bindings).unwrap();
-        let start = rendered.find(" AS ").unwrap() + 4;
-        let end = rendered.find("; EXECUTE ").unwrap();
+        let prepared = statement(sql, bindings).unwrap();
+        let start = prepared.sql.find(" AS ").unwrap() + 4;
+        let end = prepared.sql.find("\n; EXECUTE ").unwrap();
 
-        rendered[start..end].to_string()
+        prepared.sql[start..end].to_string()
     }
 
     #[test]
@@ -165,6 +215,15 @@ mod tests {
         let sql = "SELECT 'costs $1 dollars' AS note, $1::int AS value";
 
         assert_eq!(wrapped(sql, &[Binding::Int(4)]), sql);
+    }
+
+    #[test]
+    fn a_trailing_line_comment_does_not_swallow_execute() {
+        let sql = "SELECT $1::int -- trailing comment";
+        let prepared = statement(sql, &[Binding::Int(7)]).unwrap();
+
+        assert!(prepared.name.is_some());
+        assert!(prepared.sql.contains("-- trailing comment\n; EXECUTE "));
     }
 
     /// Nothing a value can hold ends a dollar quoted literal, and a value that
@@ -182,6 +241,10 @@ mod tests {
             rendered(&Binding::Text("$sc$ $scc$".into())),
             "$sccc$$sc$ $scc$$sccc$"
         );
+        assert_eq!(
+            rendered(&Binding::Text("$sc$$scc$".into())),
+            "$sccc$$sc$$scc$$sccc$"
+        );
 
         // A NUL is refused with a message, not sent for the server to reject
         // with "invalid message format".
@@ -197,11 +260,11 @@ mod tests {
         assert_eq!(rendered(&Binding::Float(1.5)), "1.5");
         assert_eq!(rendered(&Binding::Float(f64::NAN)), "'NaN'::float8");
 
-        // bytea takes the NUL a text value cannot, and hex is safe whatever the
-        // bytes are.
+        // bytea takes the NUL a text value cannot, and E'\\x...' is safe regardless
+        // of standard_conforming_strings.
         assert_eq!(
             rendered(&Binding::Bytes(vec![0x00, 0x01, 0xff])),
-            "'\\x0001ff'::bytea"
+            "E'\\\\x0001ff'::bytea"
         );
     }
 }
