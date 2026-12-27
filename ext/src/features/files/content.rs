@@ -831,13 +831,9 @@ pub async fn delete(task: &Task, envelope: &mut payloads::Envelope<'_>) {
 /// a 250-character name does not fail ENAMETOOLONG where it used to work.
 fn temporary_sibling(path: &str) -> String {
     let sequence = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let entropy = super::meta::random_u64();
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.subsec_nanos())
-        .unwrap_or(0);
-
-    let suffix = format!(".{}-{sequence}-{nanos:08x}.sconcur-tmp", std::process::id());
+    let suffix = format!(".{}-{sequence}-{entropy:016x}.sconcur-tmp", std::process::id());
 
     // NAME_MAX is 255 on every filesystem this runs on; the directory part is
     // not the limit, the basename is.

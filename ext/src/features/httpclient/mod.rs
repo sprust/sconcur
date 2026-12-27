@@ -376,7 +376,21 @@ async fn handle_upload(task: &Task, params: &Value, end: bool) {
     if !end {
         let chunk = bytes::Bytes::from(params.take_body_bytes());
 
-        if session.chunks.send(Ok(chunk)).await.is_err() {
+        let sent = tokio::select! {
+            biased;
+            _ = task.context().cancelled() => {
+                registries()
+                    .uploads
+                    .lock()
+                    .unwrap()
+                    .remove(&params.request_id);
+
+                return;
+            }
+            outcome = session.chunks.send(Ok(chunk)) => outcome,
+        };
+
+        if sent.is_err() {
             // The request is gone. Report why, so PHP raises a network error
             // rather than being told its own id was wrong.
             let reason = session
@@ -466,30 +480,64 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
         return;
     }
 
-    // Record whether the target already existed (including as a symlink) before
-    // opening so a failed Replace over an existing file/symlink does not unlink it.
-    let existed_before = tokio::fs::symlink_metadata(&params.sink_path).await.is_ok();
-    let created_by_us = params.sink_mode == "crt" || (params.sink_mode == "rpl" && !existed_before);
-
-    // The PHP side's create permission, or the usual default.
-    // tokio's OpenOptions carries mode() itself, so the unix extension trait is
-    // not imported for it.
-    options.mode(if params.sink_perm > 0 {
+    let mode = if params.sink_perm > 0 {
         params.sink_perm as u32
     } else {
         0o644
-    });
+    };
 
-    let mut file = match options.open(&params.sink_path).await {
-        Ok(file) => file,
-        Err(error) => {
-            task.add_result(Result::error(
-                message,
-                ERRORS.by_err("open sink", error),
-            ))
-            .await;
+    // Determine created_by_us atomically without a symlink_metadata TOCTOU:
+    // - "crt" uses O_CREAT|O_EXCL via options.
+    // - "rpl" tries O_CREAT|O_EXCL first; only if that succeeds did we create
+    //   the file (safe to unlink on partial failure). On AlreadyExists we open
+    //   with truncate and leave created_by_us = false so pre-existing files or
+    //   symlinks are never unlinked on error.
+    let (mut file, created_by_us) = if params.sink_mode == "rpl" {
+        let mut create_only = tokio::fs::OpenOptions::new();
+        create_only.write(true).create_new(true).mode(mode);
 
-            return;
+        match create_only.open(&params.sink_path).await {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                options.mode(mode);
+
+                match options.open(&params.sink_path).await {
+                    Ok(file) => (file, false),
+                    Err(error) => {
+                        task.add_result(Result::error(
+                            message,
+                            ERRORS.by_err("open sink", error),
+                        ))
+                        .await;
+
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                task.add_result(Result::error(
+                    message,
+                    ERRORS.by_err("open sink", error),
+                ))
+                .await;
+
+                return;
+            }
+        }
+    } else {
+        options.mode(mode);
+
+        match options.open(&params.sink_path).await {
+            Ok(file) => (file, params.sink_mode == "crt"),
+            Err(error) => {
+                task.add_result(Result::error(
+                    message,
+                    ERRORS.by_err("open sink", error),
+                ))
+                .await;
+
+                return;
+            }
         }
     };
 

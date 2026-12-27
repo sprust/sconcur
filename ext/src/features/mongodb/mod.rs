@@ -176,6 +176,7 @@ impl Feature for MongodbFeature {
                         task.message_arc(),
                         cursor,
                         batch_size,
+                        envelope.timeout_ms,
                         &ERRORS,
                     ));
 

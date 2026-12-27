@@ -8,7 +8,7 @@
 use mongodb::bson::Document;
 use mongodb::Cursor;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{Message, Result};
@@ -21,12 +21,19 @@ use super::serializer::documents_value;
 pub struct CursorState {
     message: Arc<Message>,
     batch_size: i64,
+    timeout_ms: i64,
     err_factory: &'static Factory,
     start_time: Instant,
     cancel: CancellationToken,
     /// Shared so `close` can hand the drop to the runtime instead of racing a
     /// batch for the lock.
     inner: Arc<tokio::sync::Mutex<CursorInner>>,
+}
+
+enum BatchStepError {
+    Closed,
+    Timeout,
+    Driver(String),
 }
 
 struct CursorInner {
@@ -41,11 +48,13 @@ impl CursorState {
         message: Arc<Message>,
         cursor: Cursor<Document>,
         batch_size: i64,
+        timeout_ms: i64,
         err_factory: &'static Factory,
     ) -> Self {
         CursorState {
             message,
             batch_size,
+            timeout_ms,
             err_factory,
             start_time: Instant::now(),
             cancel: CancellationToken::new(),
@@ -95,29 +104,56 @@ impl StateContract for CursorState {
                 usize::MAX
             };
 
+            let deadline = (self.timeout_ms > 0)
+                .then(|| tokio::time::Instant::now() + Duration::from_millis(self.timeout_ms as u64));
+
             loop {
+                let next_doc = async {
+                    if let Some(until) = deadline {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => Err(BatchStepError::Closed),
+                            outcome = tokio::time::timeout_at(until, advance(&mut inner)) => match outcome {
+                                Ok(Ok(doc)) => Ok(doc),
+                                Ok(Err(error)) => Err(BatchStepError::Driver(error)),
+                                Err(_) => Err(BatchStepError::Timeout),
+                            },
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => Err(BatchStepError::Closed),
+                            outcome = advance(&mut inner) => match outcome {
+                                Ok(doc) => Ok(doc),
+                                Err(error) => Err(BatchStepError::Driver(error)),
+                            },
+                        }
+                    }
+                };
+
                 if documents.len() >= limit {
                     // Look one document ahead: if there is more, this batch is
                     // non-final and the peeked document is stashed.
-                    let next_doc = tokio::select! {
-                        biased;
-                        _ = self.cancel.cancelled() => {
-                            return Result::error(
-                                &self.message,
-                                self.err_factory.by_text("cursor closed"),
-                            );
-                        }
-                        doc = advance(&mut inner) => doc,
-                    };
-
-                    match next_doc {
+                    match next_doc.await {
                         Ok(Some(document)) => {
                             inner.pending = Some(document);
 
                             return self.batch(&documents, true);
                         }
                         Ok(None) => return self.batch(&documents, false),
-                        Err(error) => {
+                        Err(BatchStepError::Closed) => {
+                            return Result::error(
+                                &self.message,
+                                self.err_factory.by_text("cursor closed"),
+                            );
+                        }
+                        Err(BatchStepError::Timeout) => {
+                            return Result::error(
+                                &self.message,
+                                self.err_factory.by_text("cursor error: timeout"),
+                            );
+                        }
+                        Err(BatchStepError::Driver(error)) => {
                             return Result::error(
                                 &self.message,
                                 self.err_factory.by_text(&format!("cursor error: {error}")),
@@ -126,21 +162,22 @@ impl StateContract for CursorState {
                     }
                 }
 
-                let next_doc = tokio::select! {
-                    biased;
-                    _ = self.cancel.cancelled() => {
+                match next_doc.await {
+                    Ok(Some(document)) => documents.push(document),
+                    Ok(None) => return self.batch(&documents, false),
+                    Err(BatchStepError::Closed) => {
                         return Result::error(
                             &self.message,
                             self.err_factory.by_text("cursor closed"),
                         );
                     }
-                    doc = advance(&mut inner) => doc,
-                };
-
-                match next_doc {
-                    Ok(Some(document)) => documents.push(document),
-                    Ok(None) => return self.batch(&documents, false),
-                    Err(error) => {
+                    Err(BatchStepError::Timeout) => {
+                        return Result::error(
+                            &self.message,
+                            self.err_factory.by_text("cursor error: timeout"),
+                        );
+                    }
+                    Err(BatchStepError::Driver(error)) => {
                         return Result::error(
                             &self.message,
                             self.err_factory.by_text(&format!("cursor error: {error}")),

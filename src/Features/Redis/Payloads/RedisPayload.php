@@ -7,6 +7,7 @@ namespace SConcur\Features\Redis\Payloads;
 use SConcur\Features\MethodEnum;
 use SConcur\Features\Redis\RedisCommandEnum;
 use SConcur\Transport\PayloadInterface;
+use SensitiveParameter;
 
 /**
  * The envelope every Redis command travels in: the sub-operation (`cm`), the connection
@@ -26,6 +27,7 @@ readonly class RedisPayload implements PayloadInterface
      */
     public function __construct(
         protected RedisCommandEnum $command,
+        #[SensitiveParameter]
         protected string $dsn,
         protected int $timeoutMs,
         protected int $poolSize,

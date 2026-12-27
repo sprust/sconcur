@@ -392,7 +392,7 @@ where
 
 /// Reads 8 random bytes from `/dev/urandom`, falling back to monotonic clock
 /// nanoseconds if `/dev/urandom` is unavailable (e.g., restricted chroot).
-fn random_u64() -> u64 {
+pub(super) fn random_u64() -> u64 {
     use std::io::Read;
 
     let mut bytes = [0u8; 8];

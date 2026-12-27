@@ -201,11 +201,14 @@ impl ResponseState {
 
         inner.stream = Some(Box::pin(response.bytes_stream()));
 
-        let (body, has_next) =
-            match read_chunk(inner, self.chunk_size, self.max_response_body).await {
+        let (body, has_next) = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return self.error(network_error("response closed")),
+            outcome = read_chunk(inner, self.chunk_size, self.max_response_body) => match outcome {
                 Ok(chunk) => chunk,
                 Err(error) => return self.error(network_error(&error)),
-            };
+            },
+        };
 
         let meta = ResponseMeta {
             status,

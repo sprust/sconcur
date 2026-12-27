@@ -61,6 +61,8 @@ class WaitGroup
 
     protected string $flowKey;
 
+    protected bool $stopped = false;
+
     /**
      * @param int $maxConcurrency max simultaneously live (launched, unfinished) members;
      *                            0 = unlimited (default). Extra add()s queue and launch as
@@ -101,6 +103,8 @@ class WaitGroup
         // Screened before anything is built: a refusal after the member is registered would
         // leave the group with a phantom one — live, never started, and waited for for ever.
         Scheduler::assertTimeout($timeoutMs);
+
+        $this->stopped = false;
 
         $callbackKey = 'cb_' . (++static::$callbackKeyCounter);
 
@@ -265,6 +269,12 @@ class WaitGroup
      */
     public function stop(): void
     {
+        if ($this->stopped && $this->members === [] && $this->pending === []) {
+            return;
+        }
+
+        $this->stopped = true;
+
         $members = $this->members;
         $pending = $this->pending;
 
@@ -450,6 +460,14 @@ class WaitGroup
 
     public function __destruct()
     {
-        $this->stop();
+        if ($this->stopped && $this->members === [] && $this->pending === []) {
+            return;
+        }
+
+        try {
+            $this->stop();
+        } catch (Throwable) {
+            // Destructor safety net: do not throw (e.g. if the extension is not loaded).
+        }
     }
 }

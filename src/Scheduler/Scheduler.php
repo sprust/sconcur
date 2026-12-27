@@ -382,7 +382,7 @@ class Scheduler
     {
         $this->rememberDeadline(
             fiberId: $coroutine->id,
-            deadlineNs: hrtime(true) + $timeoutMs * 1_000_000,
+            deadlineNs: static::computeDeadlineNs($timeoutMs),
         );
     }
 
@@ -1156,6 +1156,22 @@ class Scheduler
     }
 
     /**
+     * Saturates the nanosecond deadline to PHP_INT_MAX so very large $timeoutMs
+     * values cannot overflow into float and trigger a TypeError.
+     */
+    protected static function computeDeadlineNs(int $timeoutMs): int
+    {
+        $nowNs = hrtime(true);
+        $maxMs = intdiv(PHP_INT_MAX - $nowNs, 1_000_000);
+
+        if ($timeoutMs >= $maxMs) {
+            return PHP_INT_MAX;
+        }
+
+        return $nowNs + $timeoutMs * 1_000_000;
+    }
+
+    /**
      * The limit serve() actually stops at: the one asked for, or — in a worker started by
      * a master — a number picked at random from it up to half again as many.
      *
@@ -1276,7 +1292,7 @@ class Scheduler
      */
     protected function enterDeadlineScope(int $fiberId, int $timeoutMs, int $previousNs): void
     {
-        $deadlineNs = hrtime(true) + $timeoutMs * 1_000_000;
+        $deadlineNs = static::computeDeadlineNs($timeoutMs);
 
         if ($previousNs !== 0 && $previousNs < $deadlineNs) {
             $deadlineNs = $previousNs;
