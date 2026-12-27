@@ -23,7 +23,7 @@ rm -f build/sconcur.so build/sconcur.o
 
 cargo build --release
 
-gcc -O2 -fPIC -std=gnu11 -c sconcur.c -o build/sconcur.o -Iinclude $PHP_INCLUDES
+gcc -O2 -fPIC -std=gnu11 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wall -Wextra -Wno-unused-parameter -c sconcur.c -o build/sconcur.o -Iinclude $PHP_INCLUDES
 
 # The archive goes last: the linker resolves the glue's undefined symbols out of
 # it. -ldl/-lm/-lpthread are what the Rust standard library asks for; the PHP
@@ -32,11 +32,14 @@ gcc -O2 -fPIC -std=gnu11 -c sconcur.c -o build/sconcur.o -Iinclude $PHP_INCLUDES
 #
 # --version-script hides every internal C/Rust symbol so only PHP's module entry
 # points are exported globally, avoiding symbol collisions under RTLD_GLOBAL.
+# -z,nodelete pins the DSO against dlclose() while Tokio blocking threads finish.
 gcc -shared -o build/sconcur.so \
   build/sconcur.o \
   target/release/libsconcur_core.a \
   -Wl,--version-script=sconcur.map \
   -Wl,-z,relro,-z,now \
+  -Wl,-z,noexecstack \
+  -Wl,-z,nodelete \
   -lpthread -ldl -lm
 
 strip --strip-unneeded build/sconcur.so

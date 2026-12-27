@@ -32,6 +32,12 @@ static int sconcur_preemption_armed = 0;
 
 static zval sconcur_preemption_callback;
 
+/* Re-entrancy guards: prevent the same fiber (or main thread) from re-entering
+ * the preemption callback before it has parked, without blocking other fibers
+ * from being preempted while this fiber is suspended inside the callback. */
+static zend_fiber *sconcur_preempting_fiber = NULL;
+static int sconcur_preempting_main = 0;
+
 /*
  * Called from the core's preemption ticker (a non-PHP thread): atomically
  * requests a VM interrupt on the single (NTS) PHP thread. The engine clears the
@@ -80,13 +86,36 @@ static void sconcur_interrupt_function(zend_execute_data *execute_data)
         && !zend_fiber_switch_blocked()
         && (EG(in_autoload) == NULL || zend_hash_num_elements(EG(in_autoload)) == 0)
     ) {
-        zval retval;
+        zend_fiber *current_fiber = EG(active_fiber);
 
+        if (current_fiber == NULL ? sconcur_preempting_main : sconcur_preempting_fiber == current_fiber) {
+            return;
+        }
+
+        zval callback;
+        zval retval;
+        zend_fiber *previous_fiber = sconcur_preempting_fiber;
+        int previous_main = sconcur_preempting_main;
+
+        /* Hold a local copy so disarmPreemption()/armPreemption() in another
+         * fiber cannot destroy the callback while this fiber is suspended
+         * inside call_user_function(). */
+        ZVAL_COPY(&callback, &sconcur_preemption_callback);
         ZVAL_UNDEF(&retval);
 
-        if (call_user_function(NULL, NULL, &sconcur_preemption_callback, &retval, 0, NULL) == SUCCESS) {
+        if (current_fiber == NULL) {
+            sconcur_preempting_main = 1;
+        } else {
+            sconcur_preempting_fiber = current_fiber;
+        }
+
+        if (call_user_function(NULL, NULL, &callback, &retval, 0, NULL) == SUCCESS) {
             zval_ptr_dtor(&retval);
         }
+
+        sconcur_preempting_fiber = previous_fiber;
+        sconcur_preempting_main = previous_main;
+        zval_ptr_dtor(&callback);
 
         /*
          * An exception thrown by the callback (e.g. FlowStoppedException
@@ -489,6 +518,11 @@ static zend_class_entry *sconcur_value_class(const char *name, size_t length)
     zend_string *class_name;
     zend_class_entry *ce;
 
+    if (name == NULL || length == 0) {
+        zend_throw_error(NULL, "The class name a task result carries is empty");
+        return NULL;
+    }
+
     for (int index = 0; index < sconcur_value_class_count; index++) {
         sconcur_value_class_t *cached = &sconcur_value_classes[index];
 
@@ -767,12 +801,18 @@ int sconcur_object_iterate(const zval *object, void *context, sconcur_visit_t vi
         return 0;
     }
 
-    if (properties == NULL) {
+    if (properties == NULL || zend_hash_num_elements(properties) == 0) {
         OBJ_RELEASE(obj);
         return 1;
     }
 
-    answer = sconcur_table_iterate(properties, context, visit, 1);
+    /* Snapshot the properties table before walking: unlike PHP arrays, object
+     * properties do not copy-on-write on mutation, so a nested PHP 8.4 lazy
+     * object initializer mutating this object's dynamic properties would
+     * otherwise reallocate properties->arData mid-iteration. */
+    HashTable *snapshot = zend_array_dup(properties);
+    answer = sconcur_table_iterate(snapshot, context, visit, 1);
+    zend_array_release(snapshot);
 
     OBJ_RELEASE(obj);
 
@@ -1012,8 +1052,14 @@ PHP_FUNCTION(ping)
         RETURN_THROWS();
     }
 
+    int name_len_i = sconcur_check_int_len(name_len, "name");
+
+    if (name_len_i < 0) {
+        RETURN_THROWS();
+    }
+
     // The core's ping (src/lib.rs), which mallocs the string this frees.
-    char *response = ping(name);
+    char *response = ping(name, name_len_i);
 
     if (response == NULL) {
         zend_throw_error(NULL, "ping failed");
@@ -1078,7 +1124,14 @@ PHP_FUNCTION(next)
         RETURN_THROWS();
     }
 
-    char *response = next(flow_key, task_key, (long long)owner_id);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+    int task_len_i = flow_len_i >= 0 ? sconcur_check_int_len(task_key_len, "taskKey") : -1;
+
+    if (task_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    char *response = next(flow_key, flow_len_i, task_key, task_len_i, (long long)owner_id);
 
     /* NULL means success, like push. */
     if (response == NULL) {
@@ -1204,7 +1257,13 @@ PHP_FUNCTION(httpStopAccepting)
         RETURN_THROWS();
     }
 
-    httpStopAccepting(flow_key);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+
+    if (flow_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    httpStopAccepting(flow_key, flow_len_i);
     RETURN_NULL();
 }
 
@@ -1218,7 +1277,13 @@ PHP_FUNCTION(socketStopAccepting)
         RETURN_THROWS();
     }
 
-    socketStopAccepting(flow_key);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+
+    if (flow_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    socketStopAccepting(flow_key, flow_len_i);
     RETURN_NULL();
 }
 
@@ -1232,7 +1297,13 @@ PHP_FUNCTION(wsStopAccepting)
         RETURN_THROWS();
     }
 
-    wsStopAccepting(flow_key);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+
+    if (flow_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    wsStopAccepting(flow_key, flow_len_i);
     RETURN_NULL();
 }
 
@@ -1246,7 +1317,13 @@ PHP_FUNCTION(amqpStopConsuming)
         RETURN_THROWS();
     }
 
-    amqpStopConsuming(flow_key);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+
+    if (flow_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    amqpStopConsuming(flow_key, flow_len_i);
     RETURN_NULL();
 }
 
@@ -1266,7 +1343,14 @@ PHP_FUNCTION(amqpReopenConsumer)
         RETURN_THROWS();
     }
 
-    amqpReopenConsumer(flow_key, channel_id);
+    int flow_len_i = sconcur_check_int_len(flow_key_len, "flowKey");
+    int channel_len_i = flow_len_i >= 0 ? sconcur_check_int_len(channel_id_len, "channelId") : -1;
+
+    if (channel_len_i < 0) {
+        RETURN_THROWS();
+    }
+
+    amqpReopenConsumer(flow_key, flow_len_i, channel_id, channel_len_i);
     RETURN_NULL();
 }
 
@@ -1349,7 +1433,12 @@ PHP_FUNCTION(armPreemption)
 
     sconcur_preemption_armed = 1;
 
-    preemptionArm(sconcur_clamp_int(quantum_ms));
+    if (!preemptionArm(sconcur_clamp_int(quantum_ms))) {
+        sconcur_preemption_armed = 0;
+        sconcur_preemption_release_callback();
+        zend_throw_error(NULL, "armPreemption cannot be called in a worker master process");
+        RETURN_THROWS();
+    }
 }
 
 // PHP: SConcur\Extension\disarmPreemption(): void
@@ -1414,6 +1503,8 @@ PHP_RSHUTDOWN_FUNCTION(sconcur)
     preemptionDisarm();
 
     sconcur_preemption_armed = 0;
+    sconcur_preempting_fiber = NULL;
+    sconcur_preempting_main = 0;
 
     sconcur_preemption_release_callback();
 
@@ -1425,9 +1516,11 @@ PHP_RSHUTDOWN_FUNCTION(sconcur)
 
 PHP_MSHUTDOWN_FUNCTION(sconcur)
 {
-    preemptionDisarm();
+    shutdownRuntime();
 
     sconcur_preemption_armed = 0;
+    sconcur_preempting_fiber = NULL;
+    sconcur_preempting_main = 0;
 
     sconcur_preemption_release_callback();
 

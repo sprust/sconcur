@@ -25,8 +25,8 @@ mod tasks;
 mod types;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_uint, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dto::{Key, Message, Result, Value};
@@ -197,11 +197,14 @@ fn read_value(value: *const c_void, depth: usize) -> std::result::Result<Value, 
         }
         KIND_ARRAY => {
             let count = unsafe { sconcur_array_count(value) } as usize;
+            // Read listness before read_entries: a nested lazy object initializer
+            // could resize the parent container, invalidating the zval pointer.
+            let is_list = unsafe { sconcur_array_is_list(value) } != 0;
             let entries = read_entries(value, depth, count, false)?;
 
             // A list is a list only when PHP says so: keys 0..n in order. A map
             // stays a map even when its keys happen to be integers.
-            if unsafe { sconcur_array_is_list(value) } != 0 {
+            if is_list {
                 Ok(Value::List(entries.into_iter().map(|(_, item)| item).collect()))
             } else {
                 Ok(Value::Map(entries))
@@ -214,15 +217,23 @@ fn read_value(value: *const c_void, depth: usize) -> std::result::Result<Value, 
                 _ => {}
             }
 
+            // Read metadata before read_entries so `value` is never dereferenced
+            // after a lazy object initializer has run userland PHP code.
+            let is_plain = unsafe { sconcur_object_is_plain(value) } != 0;
+            let class = if is_plain {
+                String::new()
+            } else {
+                let mut length: usize = 0;
+                let class = unsafe { sconcur_object_class(value, &mut length) };
+
+                String::from_utf8_lossy(unsafe { byte_view_len(class, length) }).into_owned()
+            };
+
             let entries = read_entries(value, depth, 4, true)?;
 
-            if unsafe { sconcur_object_is_plain(value) } != 0 {
+            if is_plain {
                 return Ok(Value::Map(entries));
             }
-
-            let mut length: usize = 0;
-            let class = unsafe { sconcur_object_class(value, &mut length) };
-            let class = String::from_utf8_lossy(unsafe { byte_view_len(class, length) }).into_owned();
 
             Ok(Value::Object(dto::Object {
                 class: std::borrow::Cow::Owned(class),
@@ -353,9 +364,20 @@ fn write_value(destination: *mut c_void, value: &Value) -> bool {
 
 /// Copies a message into a NUL-terminated libc::malloc block, the shape every
 /// `char *` export returns; the C side frees it with free(), so it is never
-/// allocated with the Rust allocator.
+/// allocated with the Rust allocator. Embedded NUL bytes are replaced with spaces
+/// so C `RETVAL_STRING` does not silently truncate error messages.
 fn malloc_cstring(text: &str) -> *mut c_char {
-    let bytes = text.as_bytes();
+    let sanitized: std::borrow::Cow<'_, [u8]> = if text.as_bytes().contains(&0) {
+        std::borrow::Cow::Owned(
+            text.as_bytes()
+                .iter()
+                .map(|&byte| if byte == 0 { b' ' } else { byte })
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(text.as_bytes())
+    };
+    let bytes = sanitized.as_ref();
     let block = unsafe { libc::malloc(bytes.len() + 1) } as *mut u8;
 
     if block.is_null() {
@@ -620,16 +642,6 @@ unsafe fn owned_string(pointer: *const c_char, length: c_int) -> String {
     String::from_utf8_lossy(unsafe { byte_view(pointer, length) }).into_owned()
 }
 
-unsafe fn owned_string_nul(pointer: *const c_char) -> String {
-    if pointer.is_null() {
-        return String::new();
-    }
-
-    unsafe { std::ffi::CStr::from_ptr(pointer) }
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// Runs an export body with unwinding contained: a panic crossing into C is
 /// undefined behaviour and would take the PHP process down.
 ///
@@ -667,17 +679,62 @@ struct PreemptionControl {
     wake: Condvar,
 }
 
-fn preemption_control() -> &'static PreemptionControl {
-    static PREEMPTION: OnceLock<PreemptionControl> = OnceLock::new();
+impl PreemptionControl {
+    fn new() -> Self {
+        PreemptionControl {
+            state: Mutex::new(PreemptionState {
+                generation: 0,
+                owner_pid: 0,
+                handle: None,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+}
 
-    PREEMPTION.get_or_init(|| PreemptionControl {
-        state: Mutex::new(PreemptionState {
-            generation: 0,
-            owner_pid: 0,
-            handle: None,
-        }),
-        wake: Condvar::new(),
-    })
+/// Stored as an AtomicPtr + separate owner PID so a child forked while the
+/// parent's ticker thread held the Mutex never touches (and deadlocks on) the
+/// inherited lock.
+static PREEMPTION_CONTROL: AtomicPtr<PreemptionControl> = AtomicPtr::new(std::ptr::null_mut());
+static PREEMPTION_OWNER_PID: AtomicU32 = AtomicU32::new(0);
+
+fn preemption_control_for_current_process() -> &'static PreemptionControl {
+    let pid = std::process::id();
+    let owner = PREEMPTION_OWNER_PID.load(Ordering::Acquire);
+    let current = PREEMPTION_CONTROL.load(Ordering::Acquire);
+
+    if owner == pid && !current.is_null() {
+        return unsafe { &*current };
+    }
+
+    // Either first use in this process or first use in a forked child: allocate
+    // a fresh control block (leaking the inherited one, which may hold a locked
+    // parent mutex). Called only on the single NTS PHP thread.
+    let fresh: &'static PreemptionControl = Box::leak(Box::new(PreemptionControl::new()));
+    PREEMPTION_CONTROL.store(fresh as *const PreemptionControl as *mut PreemptionControl, Ordering::Release);
+    PREEMPTION_OWNER_PID.store(pid, Ordering::Release);
+
+    fresh
+}
+
+fn preemption_stop_current() {
+    let pid = std::process::id();
+    let owner = PREEMPTION_OWNER_PID.load(Ordering::Acquire);
+
+    if owner != pid {
+        // Never armed in this process, or inherited from a parent before fork:
+        // do not lock the inherited Mutex (the parent's ticker may have held it
+        // at fork time).
+        return;
+    }
+
+    let ptr = PREEMPTION_CONTROL.load(Ordering::Acquire);
+
+    if ptr.is_null() {
+        return;
+    }
+
+    preemption_stop_locked(unsafe { &*ptr });
 }
 
 fn preemption_stop_locked(control: &PreemptionControl) {
@@ -699,7 +756,7 @@ fn preemption_stop_locked(control: &PreemptionControl) {
 }
 
 fn preemption_arm_with(quantum_ms: c_int, on_tick: impl Fn() + Send + 'static) {
-    let control = preemption_control();
+    let control = preemption_control_for_current_process();
 
     preemption_stop_locked(control);
 
@@ -760,22 +817,33 @@ fn preemption_arm_with(quantum_ms: c_int, on_tick: impl Fn() + Send + 'static) {
     }
 }
 
-fn begin_blocking_wait() {
-    PHP_PARKED_IN_WAIT.store(true, Ordering::Release);
+/// RAII guard so a panic inside a blocking wait export can never leave
+/// `PHP_PARKED_IN_WAIT` stuck at `true` (which would disable preemption).
+struct BlockingWaitGuard;
+
+impl Drop for BlockingWaitGuard {
+    fn drop(&mut self) {
+        PHP_PARKED_IN_WAIT.store(false, Ordering::Release);
+    }
 }
 
-fn end_blocking_wait() {
-    PHP_PARKED_IN_WAIT.store(false, Ordering::Release);
+fn begin_blocking_wait() -> BlockingWaitGuard {
+    PHP_PARKED_IN_WAIT.store(true, Ordering::Release);
+
+    BlockingWaitGuard
 }
+
+const MASTER_REFUSED_MESSAGE: &str = "this is a worker master's process, which runs nothing asynchronous — its workers \
+    are forks of it, and a process running the runtime's threads cannot fork; make the call in a worker's role";
 
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ping(text: *const c_char) -> *mut c_char {
+pub extern "C" fn ping(text: *const c_char, text_len: c_int) -> *mut c_char {
     guarded(std::ptr::null_mut, || {
-        let text = unsafe { owned_string_nul(text) };
+        let text = unsafe { owned_string(text, text_len) };
 
         malloc_cstring(&format!("ping: {text}"))
     })
@@ -802,10 +870,7 @@ pub extern "C" fn push(
         // A worker master forks every worker from itself, and a process running
         // the runtime's threads cannot fork: refused before the runtime starts.
         if process::is_master() {
-            return malloc_cstring(
-                "error: push: this is a worker master's process, which runs nothing asynchronous — its workers are \
-                 forks of it, and a process running the runtime's threads cannot fork; make the call in a worker's role",
-            );
+            return malloc_cstring(&format!("error: push: {MASTER_REFUSED_MESSAGE}"));
         }
 
         let message = Message {
@@ -834,14 +899,20 @@ pub extern "C" fn push(
 #[unsafe(no_mangle)]
 pub extern "C" fn next(
     flow_key: *const c_char,
+    flow_key_len: c_int,
     task_key: *const c_char,
+    task_key_len: c_int,
     owner_id: c_longlong,
 ) -> *mut c_char {
     guarded(|| malloc_cstring("error: next: panic"), || {
+        if process::is_master() {
+            return malloc_cstring(&format!("error: next: {MASTER_REFUSED_MESSAGE}"));
+        }
+
         let message = Message {
-            flow_key: unsafe { owned_string_nul(flow_key) },
+            flow_key: unsafe { owned_string(flow_key, flow_key_len) },
             method: Method::Unknown,
-            task_key: unsafe { owned_string_nul(task_key) },
+            task_key: unsafe { owned_string(task_key, task_key_len) },
             payload: Value::Nil,
             is_next: true,
             owner_id: owner_id as i64,
@@ -859,12 +930,17 @@ pub extern "C" fn next(
 #[unsafe(no_mangle)]
 pub extern "C" fn wait(flow_key: *const c_char, flow_key_len: c_int, return_value: *mut c_void) -> c_int {
     guarded(|| throw_wait_error("wait", "panic"), || {
+        if process::is_master() {
+            return throw_wait_error("wait", MASTER_REFUSED_MESSAGE);
+        }
+
         let started = Instant::now();
         let flow_key = unsafe { owned_string(flow_key, flow_key_len) };
 
-        begin_blocking_wait();
-        let outcome = handler().wait(&flow_key);
-        end_blocking_wait();
+        let outcome = {
+            let _wait_guard = begin_blocking_wait();
+            handler().wait(&flow_key)
+        };
 
         match outcome {
             Ok(result) => write_result(return_value, &result, elapsed_ms(started)),
@@ -876,11 +952,16 @@ pub extern "C" fn wait(flow_key: *const c_char, flow_key_len: c_int, return_valu
 #[unsafe(no_mangle)]
 pub extern "C" fn waitAny(return_value: *mut c_void) -> c_int {
     guarded(|| throw_wait_error("waitAny", "panic"), || {
+        if process::is_master() {
+            return throw_wait_error("waitAny", MASTER_REFUSED_MESSAGE);
+        }
+
         let started = Instant::now();
 
-        begin_blocking_wait();
-        let outcome = handler().wait_any();
-        end_blocking_wait();
+        let outcome = {
+            let _wait_guard = begin_blocking_wait();
+            handler().wait_any()
+        };
 
         match outcome {
             Ok(result) => write_result(return_value, &result, elapsed_ms(started)),
@@ -892,11 +973,16 @@ pub extern "C" fn waitAny(return_value: *mut c_void) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn waitAnyTimeout(timeout_ms: c_int, return_value: *mut c_void) -> c_int {
     guarded(|| throw_wait_error("waitAnyTimeout", "panic"), || {
+        if process::is_master() {
+            return throw_wait_error("waitAnyTimeout", MASTER_REFUSED_MESSAGE);
+        }
+
         let started = Instant::now();
 
-        begin_blocking_wait();
-        let outcome = handler().wait_any_timeout(timeout_ms);
-        end_blocking_wait();
+        let outcome = {
+            let _wait_guard = begin_blocking_wait();
+            handler().wait_any_timeout(timeout_ms)
+        };
 
         match outcome {
             Ok(result) => write_result(return_value, &result, elapsed_ms(started)),
@@ -910,12 +996,17 @@ pub extern "C" fn waitAnyTimeout(timeout_ms: c_int, return_value: *mut c_void) -
 #[unsafe(no_mangle)]
 pub extern "C" fn waitAnyBatch(max_results: c_int, return_value: *mut c_void) -> c_int {
     guarded(|| throw_wait_error("waitAnyBatch", "panic"), || {
+        if process::is_master() {
+            return throw_wait_error("waitAnyBatch", MASTER_REFUSED_MESSAGE);
+        }
+
         let started = Instant::now();
         let handler = handler();
 
-        begin_blocking_wait();
-        let outcome = handler.wait_any_batch(max_results);
-        end_blocking_wait();
+        let outcome = {
+            let _wait_guard = begin_blocking_wait();
+            handler.wait_any_batch(max_results)
+        };
 
         match outcome {
             Ok(results) => {
@@ -933,12 +1024,17 @@ pub extern "C" fn waitAnyBatch(max_results: c_int, return_value: *mut c_void) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn waitAnyTimeoutBatch(timeout_ms: c_int, max_results: c_int, return_value: *mut c_void) -> c_int {
     guarded(|| throw_wait_error("waitAnyTimeoutBatch", "panic"), || {
+        if process::is_master() {
+            return throw_wait_error("waitAnyTimeoutBatch", MASTER_REFUSED_MESSAGE);
+        }
+
         let started = Instant::now();
         let handler = handler();
 
-        begin_blocking_wait();
-        let outcome = handler.wait_any_timeout_batch(timeout_ms, max_results);
-        end_blocking_wait();
+        let outcome = {
+            let _wait_guard = begin_blocking_wait();
+            handler.wait_any_timeout_batch(timeout_ms, max_results)
+        };
 
         match outcome {
             Ok(results) => {
@@ -989,35 +1085,35 @@ pub extern "C" fn stopFlow(flow_key: *const c_char, flow_key_len: c_int) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn httpStopAccepting(flow_key: *const c_char) {
+pub extern "C" fn httpStopAccepting(flow_key: *const c_char, flow_key_len: c_int) {
     guarded(|| (), || {
         if core::built().is_none() {
             return;
         }
 
-        features::httpserver::stop_accepting(&unsafe { owned_string_nul(flow_key) });
+        features::httpserver::stop_accepting(&unsafe { owned_string(flow_key, flow_key_len) });
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn socketStopAccepting(flow_key: *const c_char) {
+pub extern "C" fn socketStopAccepting(flow_key: *const c_char, flow_key_len: c_int) {
     guarded(|| (), || {
         if core::built().is_none() {
             return;
         }
 
-        features::socketserver::stop_accepting(&unsafe { owned_string_nul(flow_key) });
+        features::socketserver::stop_accepting(&unsafe { owned_string(flow_key, flow_key_len) });
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn wsStopAccepting(flow_key: *const c_char) {
+pub extern "C" fn wsStopAccepting(flow_key: *const c_char, flow_key_len: c_int) {
     guarded(|| (), || {
         if core::built().is_none() {
             return;
         }
 
-        features::wsserver::stop_accepting(&unsafe { owned_string_nul(flow_key) });
+        features::wsserver::stop_accepting(&unsafe { owned_string(flow_key, flow_key_len) });
     })
 }
 
@@ -1026,13 +1122,13 @@ pub extern "C" fn wsStopAccepting(flow_key: *const c_char) {
 /// servers' early listener close: the stream stops taking new work while the
 /// work already handed over finishes.
 #[unsafe(no_mangle)]
-pub extern "C" fn amqpStopConsuming(flow_key: *const c_char) {
+pub extern "C" fn amqpStopConsuming(flow_key: *const c_char, flow_key_len: c_int) {
     guarded(|| (), || {
         if core::built().is_none() {
             return;
         }
 
-        features::amqp::consume_serve::stop_consuming(&unsafe { owned_string_nul(flow_key) });
+        features::amqp::consume_serve::stop_consuming(&unsafe { owned_string(flow_key, flow_key_len) });
     })
 }
 
@@ -1042,30 +1138,49 @@ pub extern "C" fn amqpStopConsuming(flow_key: *const c_char) {
 /// does, and without this the queue stands still until the broker's own consumer
 /// timeout.
 #[unsafe(no_mangle)]
-pub extern "C" fn amqpReopenConsumer(flow_key: *const c_char, channel_id: *const c_char) {
+pub extern "C" fn amqpReopenConsumer(
+    flow_key: *const c_char,
+    flow_key_len: c_int,
+    channel_id: *const c_char,
+    channel_id_len: c_int,
+) {
     guarded(|| (), || {
         if core::built().is_none() {
             return;
         }
 
         features::amqp::consume_serve::reopen_consumer(
-            &unsafe { owned_string_nul(flow_key) },
-            &unsafe { owned_string_nul(channel_id) },
+            &unsafe { owned_string(flow_key, flow_key_len) },
+            &unsafe { owned_string(channel_id, channel_id_len) },
         );
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn preemptionArm(quantum_ms: c_int) {
-    guarded(|| (), || {
+pub extern "C" fn preemptionArm(quantum_ms: c_int) -> c_int {
+    guarded(|| 0, || {
+        if process::is_master() {
+            return 0;
+        }
+
         preemption_arm_with(quantum_ms, || unsafe { sconcur_request_vm_interrupt() });
+
+        1
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn preemptionDisarm() {
     guarded(|| (), || {
-        preemption_stop_locked(preemption_control());
+        preemption_stop_current();
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shutdownRuntime() {
+    guarded(|| (), || {
+        preemption_stop_current();
+        core::shutdown();
     })
 }
 
@@ -1148,7 +1263,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     fn test_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
 
         LOCK.get_or_init(|| Mutex::new(()))
     }
@@ -1165,7 +1280,7 @@ mod tests {
         });
 
         let started = Instant::now();
-        preemption_stop_locked(preemption_control());
+        preemption_stop_current();
 
         assert!(
             started.elapsed() < Duration::from_millis(500),
@@ -1174,7 +1289,7 @@ mod tests {
         );
         assert_eq!(ticks.load(Ordering::Relaxed), 0);
 
-        let state = preemption_control().state.lock().unwrap();
+        let state = preemption_control_for_current_process().state.lock().unwrap();
         assert!(state.handle.is_none());
     }
 
@@ -1189,7 +1304,7 @@ mod tests {
         });
 
         std::thread::sleep(Duration::from_millis(40));
-        preemption_stop_locked(preemption_control());
+        preemption_stop_current();
 
         let count_after_stop = ticks.load(Ordering::Relaxed);
         assert!(count_after_stop >= 1, "expected at least one tick");
@@ -1200,5 +1315,19 @@ mod tests {
             count_after_stop,
             "ticker kept firing after disarm"
         );
+    }
+
+    #[test]
+    fn blocking_wait_guard_resets_flag_on_panic() {
+        let _serial = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+
+        let outcome = std::panic::catch_unwind(|| {
+            let _guard = begin_blocking_wait();
+            assert!(PHP_PARKED_IN_WAIT.load(Ordering::Acquire));
+            panic!("simulated panic during blocking wait");
+        });
+
+        assert!(outcome.is_err());
+        assert!(!PHP_PARKED_IN_WAIT.load(Ordering::Acquire));
     }
 }
