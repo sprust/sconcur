@@ -31,7 +31,10 @@ vendor/bin/sconcur-load ./ext/sconcur.so  # or an exact file path
 ```
 
 - Checks the runtime environment up-front: Linux, non-thread-safe (NTS) PHP 8.4,
-  `x86_64`. Other platforms or PHP versions must build from `ext/build.sh`.
+  `x86_64`. The prebuilt binary also requires **glibc ≥ 2.34** (Debian 12+,
+  Ubuntu 22.04+, RHEL 9+). Other platforms, PHP versions, older glibc
+  distributions (Debian 11, Ubuntu 20.04), or Alpine Linux (`musl`) must build
+  from `ext/build.sh`.
 - If the path is an existing directory, the file is saved as
   `<directory>/sconcur.so`; otherwise the argument is treated as a full file path.
 - The destination directory must exist. Write permissions are checked up-front:

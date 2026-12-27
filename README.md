@@ -215,6 +215,11 @@ Everything else follows from that:
   copy of — two request threads would collide on the same flow key.
 - Linux only — core-count detection, `/proc`, `SO_REUSEPORT`, the master's
   `flock`.
+- Prebuilt `sconcur.so` release binaries target Linux `x86_64` with **glibc ≥ 2.34**
+  (Debian 12+, Ubuntu 22.04+, RHEL 9+, official Debian-based `php:8.4-cli` /
+  `php:8.4-fpm` images). Older glibc distributions (Debian 11, Ubuntu 20.04,
+  RHEL 8) and Alpine Linux (`musl`) cannot load the prebuilt `.so` and must
+  compile the extension locally via `ext/build.sh`.
 - `exit()`/`die()` with active tasks is safe but loses their results. The
   shutdown handler unwinds unfinished coroutines (finally blocks run,
   transactions roll back, cursors and flows are released), then the process exits
