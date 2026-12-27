@@ -1,6 +1,22 @@
 name: Build & Release
 
 on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - '**.php'
+      - '**.rs'
+      - 'ext/**'
+      - 'composer.json'
+      - 'composer.lock'
+      - 'makefile'
+      - 'phpstan.neon'
+      - 'docker/**'
+      - 'docker-compose.yml'
+      - 'docker-compose.release.yml'
+      - '.env.example'
+      - '.github/workflows/release.yml'
   push:
     branches:
       - master
@@ -87,6 +103,7 @@ jobs:
         run: docker compose logs --tail=100
 
       - name: Create versioned release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -120,11 +137,15 @@ jobs:
             echo "No previous version tag found; using automatic notes base."
           fi
 
+          # Generate SHA-256 checksum alongside the shared object so sconcur-load can
+          # verify integrity before installing the binary.
+          (cd ./ext/build && sha256sum sconcur.so > sconcur.so.sha256)
+
           # Create the release once, tagging the current commit. The tag is never moved
           # afterwards (see the immutability guard above). --latest marks it as the GitHub
           # "Latest" release (what /releases/latest resolves to). --generate-notes
           # auto-builds the changelog from PRs/commits between previous_tag and this release.
-          gh release create "$tag" ./ext/build/sconcur.so \
+          gh release create "$tag" ./ext/build/sconcur.so ./ext/build/sconcur.so.sha256 \
             --target "$GITHUB_SHA" \
             --title "$tag" \
             "${notes_args[@]}" \

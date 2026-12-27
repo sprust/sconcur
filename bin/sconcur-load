@@ -5,29 +5,69 @@ declare(strict_types=1);
 
 use SConcur\Connection\Extension;
 
-$autoloads = [
-    __DIR__ . '/../vendor/autoload.php',  // running from the repo
-    __DIR__ . '/../../../autoload.php',   // installed as a dependency (vendor/bin)
-];
-
-foreach ($autoloads as $autoload) {
-    if (is_file($autoload)) {
-        require $autoload;
-
-        break;
-    }
-}
-
-// Downloads the "sconcur" extension (.so) matching the version this PHP package is
-// built against (Extension::REQUIRED_EXTENSION_VERSION), so the loaded extension passes
-// Extension::checkExtension. The first argument is the full local target path.
 $fail = static function (string $message): never {
     fwrite(STDERR, 'sconcur-load: ' . $message . PHP_EOL);
 
     exit(1);
 };
 
-$targetArgument = $argv[1] ?? null;
+$autoloads = [
+    __DIR__ . '/../vendor/autoload.php',  // running from the repo
+    __DIR__ . '/../../../autoload.php',   // installed as a dependency (vendor/bin)
+];
+
+$autoloaded = false;
+
+foreach ($autoloads as $autoload) {
+    if (is_file($autoload)) {
+        require $autoload;
+
+        $autoloaded = true;
+
+        break;
+    }
+}
+
+if (!$autoloaded) {
+    $fail('could not locate Composer autoloader; run "composer install" first.');
+}
+
+// Prebuilt release binaries are compiled for Linux x86_64 NTS PHP 8.4.
+if (PHP_OS_FAMILY !== 'Linux') {
+    $fail(sprintf('unsupported OS "%s": sconcur requires Linux.', PHP_OS_FAMILY));
+}
+
+if (PHP_ZTS !== 0) {
+    $fail('unsupported PHP build: sconcur requires non-thread-safe (NTS) PHP.');
+}
+
+$arch = php_uname('m');
+
+if ($arch !== 'x86_64') {
+    $fail(sprintf('unsupported architecture "%s": prebuilt releases target x86_64 (build from ext/build.sh instead).', $arch));
+}
+
+if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 4) {
+    $fail(sprintf(
+        'unsupported PHP version %s: prebuilt releases target PHP 8.4 ABI (build from ext/build.sh instead).',
+        PHP_VERSION,
+    ));
+}
+
+$skipChecksum   = false;
+$targetArgument = null;
+
+foreach (array_slice($argv, 1) as $argument) {
+    if ($argument === '--skip-checksum') {
+        $skipChecksum = true;
+
+        continue;
+    }
+
+    if ($targetArgument === null) {
+        $targetArgument = $argument;
+    }
+}
 
 if ($targetArgument === null || $targetArgument === '') {
     $fail('the first argument must be a full local target path (file or directory).');
@@ -62,14 +102,7 @@ $downloadUrl = sprintf(
     'https://github.com/sprust/sconcur/releases/download/v%s/sconcur.so',
     $version,
 );
-
-// Download into a sibling temp file first, then atomically rename into place, so the
-// target is never left as a half-written file.
-$temporaryPath = $targetPath . '.tmp';
-
-echo sprintf('Downloading sconcur extension v%s', $version), PHP_EOL;
-echo sprintf('  from: %s', $downloadUrl), PHP_EOL;
-echo sprintf('  to:   %s', $targetPath), PHP_EOL;
+$checksumUrl = $downloadUrl . '.sha256';
 
 $context = stream_context_create(
     [
@@ -84,6 +117,45 @@ $context = stream_context_create(
     ],
 );
 
+$expectedSha256 = null;
+
+if (!$skipChecksum) {
+    $checksumStream = @fopen($checksumUrl, 'rb', false, $context);
+
+    if ($checksumStream === false) {
+        $fail(sprintf('could not open the checksum stream: %s', $checksumUrl));
+    }
+
+    $checksumStatus = 0;
+
+    foreach ($http_response_header ?? [] as $headerLine) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $headerLine, $matches) === 1) {
+            $checksumStatus = (int) $matches[1];
+        }
+    }
+
+    $checksumBody = stream_get_contents($checksumStream);
+    fclose($checksumStream);
+
+    if ($checksumStatus !== 200 || !is_string($checksumBody)) {
+        $fail(sprintf('checksum download failed with HTTP status %d for %s', $checksumStatus, $checksumUrl));
+    }
+
+    if (preg_match('/^([0-9a-fA-F]{64})\b/', trim($checksumBody), $hashMatches) !== 1) {
+        $fail(sprintf('malformed SHA-256 checksum file from %s', $checksumUrl));
+    }
+
+    $expectedSha256 = strtolower($hashMatches[1]);
+}
+
+// Download into a unique sibling temp file first, verify length and SHA-256, then
+// atomically rename into place so the target is never left half-written or corrupt.
+$temporaryPath = sprintf('%s.%d.%s.tmp', $targetPath, getmypid(), bin2hex(random_bytes(4)));
+
+echo sprintf('Downloading sconcur extension v%s', $version), PHP_EOL;
+echo sprintf('  from: %s', $downloadUrl), PHP_EOL;
+echo sprintf('  to:   %s', $targetPath), PHP_EOL;
+
 $source = @fopen($downloadUrl, 'rb', false, $context);
 
 if ($source === false) {
@@ -91,11 +163,20 @@ if ($source === false) {
 }
 
 // $http_response_header is populated by the HTTP stream wrapper after fopen.
-$statusCode = 0;
+// Keep the final response's status and Content-Length across redirects.
+$statusCode    = 0;
+$expectedBytes = null;
 
 foreach ($http_response_header ?? [] as $headerLine) {
     if (preg_match('#^HTTP/\S+\s+(\d{3})#', $headerLine, $matches) === 1) {
-        $statusCode = (int) $matches[1];
+        $statusCode    = (int) $matches[1];
+        $expectedBytes = null;
+
+        continue;
+    }
+
+    if (preg_match('#^Content-Length:\s*(\d+)#i', $headerLine, $matches) === 1) {
+        $expectedBytes = (int) $matches[1];
     }
 }
 
@@ -122,6 +203,26 @@ if ($copiedBytes === false || $copiedBytes === 0) {
     @unlink($temporaryPath);
 
     $fail('the downloaded file is empty.');
+}
+
+if ($expectedBytes !== null && $copiedBytes !== $expectedBytes) {
+    @unlink($temporaryPath);
+
+    $fail(sprintf('truncated download: received %d of %d bytes.', $copiedBytes, $expectedBytes));
+}
+
+if ($expectedSha256 !== null) {
+    $actualSha256 = hash_file('sha256', $temporaryPath);
+
+    if (!is_string($actualSha256) || !hash_equals($expectedSha256, strtolower($actualSha256))) {
+        @unlink($temporaryPath);
+
+        $fail(sprintf(
+            'SHA-256 mismatch: expected %s, got %s.',
+            $expectedSha256,
+            is_string($actualSha256) ? $actualSha256 : 'n/a',
+        ));
+    }
 }
 
 if (!@rename($temporaryPath, $targetPath)) {

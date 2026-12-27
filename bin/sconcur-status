@@ -10,12 +10,22 @@ $autoloads = [
     __DIR__ . '/../../../autoload.php',   // installed as a dependency (vendor/bin)
 ];
 
+$autoloaded = false;
+
 foreach ($autoloads as $autoload) {
     if (is_file($autoload)) {
         require $autoload;
 
+        $autoloaded = true;
+
         break;
     }
+}
+
+if (!$autoloaded) {
+    fwrite(STDERR, 'sconcur-status: could not locate Composer autoloader; run "composer install" first.' . PHP_EOL);
+
+    exit(1);
 }
 
 // --json prints a single machine-readable line (for CI: gate on "ready", tag a release
@@ -28,9 +38,10 @@ $asJson = in_array('--json', $argv, true);
 $packageVersion = Extension::REQUIRED_EXTENSION_VERSION;
 
 $extensionInstalled = extension_loaded('sconcur');
+$versionFunction    = 'SConcur\\Extension\\version';
 
-$extensionVersion = ($extensionInstalled && function_exists('SConcur\Extension\version'))
-    ? \SConcur\Extension\version()
+$extensionVersion = ($extensionInstalled && function_exists($versionFunction))
+    ? (string) $versionFunction()
     : null;
 
 $ready = $extensionInstalled
@@ -51,7 +62,7 @@ if ($asJson) {
     exit($ready ? 0 : 1);
 }
 
-$yesNo = static fn (bool $value): string => $value ? 'yes' : 'no';
+$yesNo = static fn(bool $value): string => $value ? 'yes' : 'no';
 
 echo 'sconcur status', PHP_EOL;
 echo sprintf('  extension installed:  %s', $yesNo($extensionInstalled)), PHP_EOL;

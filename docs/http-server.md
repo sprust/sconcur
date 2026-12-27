@@ -118,10 +118,10 @@ timeouts are in milliseconds.
 | `serverRequestFactory` | — (required) | PSR-17 `ServerRequestFactoryInterface` — builds the handler's request. |
 | `responseFactory` | — (required) | PSR-17 `ResponseFactoryInterface` — builds the fallback `413`/`500` responses. |
 | `address` | `0.0.0.0:7832` | Listen address, e.g. `0.0.0.0:8080`. Bound with `SO_REUSEPORT`, see [scaling across cores](#scaling-across-cores-so_reuseport). |
-| `readHeaderTimeoutMs` | `10000` | Accepted and not applied — see [Connection timeouts](#connection-timeouts). |
-| `readTimeoutMs` | `30000` | Accepted and not applied. |
-| `writeTimeoutMs` | `30000` | Accepted and not applied. |
-| `idleTimeoutMs` | `60000` | Accepted and not applied. |
+| `readHeaderTimeoutMs` | `10000` | Max time to receive the request headers (`0` disables). |
+| `readTimeoutMs` | `30000` | Max time to read the request body (`0` disables); exceeding it → `408`. |
+| `writeTimeoutMs` | `30000` | Max stall time while writing response bytes to the socket (`0` disables). |
+| `idleTimeoutMs` | `60000` | Max idle keep-alive time between requests (`0` disables). |
 | `shutdownTimeoutMs` | `10000` | How long a stopping server waits for its connections to finish their last responses and close, see [graceful shutdown](#graceful-shutdown). `0` — as long as they take. |
 | `maxRequestBody` | `10485760` (10 MiB) | Request body limit; exceeding it → `413`. |
 | `maxConcurrency` | `0` (no limit) | Requests handled at once, see [limits](#concurrency-and-limits). |
@@ -152,12 +152,16 @@ $server = HttpServer::fromArgs(
 
 ### Connection timeouts
 
-The four connection deadlines cross the boundary and are not acted on: the extension
-bounds a request by `handlerTimeoutMs` and nothing else. A slow client therefore holds
-its connection for as long as it likes while the server runs. A stopping server waits
-for its connections up to `shutdownTimeoutMs` (see [graceful shutdown](#graceful-shutdown))
-and then leaves; a handler still running then is unwound. Terminate slow clients in the
-reverse proxy in front.
+All four connection deadlines are enforced by the extension: `readHeaderTimeoutMs`
+bounds receiving the request line and headers (including silent connections that send
+no bytes), `readTimeoutMs` bounds reading the request body (answering `408`),
+`writeTimeoutMs` aborts stalled response writes, and `idleTimeoutMs` closes idle
+keep-alive connections. `maxRequestBody` is enforced while streaming the body — chunked
+requests without `Content-Length` are cut off with `413` as soon as the limit is
+crossed. A stopping server waits for its connections up to `shutdownTimeoutMs` (see
+[graceful shutdown](#graceful-shutdown)) and closes any remaining connections once the
+window expires. In production, still terminate TLS and untrusted internet traffic behind
+a reverse proxy.
 
 ## Request and response (PSR-7)
 

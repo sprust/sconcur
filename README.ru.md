@@ -242,7 +242,7 @@ $collection->insertOne(['name' => 'example']);
 | PHP | 8.4.15 (NTS) |
 | Rust (сборка расширения) | 1.98.0 |
 | MongoDB (сервер) | 8.0.5 |
-| ext-mongodb (PHP-расширение, только тесты и бенчмарки) | 1.21.5 |
+| ext-mongodb (PHP-расширение, только тесты и бенчмарки) | 1.21.16 |
 | mongodb/mongodb (composer-пакет, только тесты и бенчмарки) | 1.21.3 |
 | MySQL (сервер) | 8.4 |
 | PostgreSQL (сервер) | 16 |

@@ -242,7 +242,7 @@ The environment the project is built and tested against in CI:
 | PHP | 8.4.15 (NTS) |
 | Rust (extension build) | 1.98.0 |
 | MongoDB (server) | 8.0.5 |
-| ext-mongodb (PHP extension, tests and benchmarks only) | 1.21.5 |
+| ext-mongodb (PHP extension, tests and benchmarks only) | 1.21.16 |
 | mongodb/mongodb (composer package, tests and benchmarks only) | 1.21.3 |
 | MySQL (server) | 8.4 |
 | PostgreSQL (server) | 16 |

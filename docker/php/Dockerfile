@@ -40,11 +40,10 @@ RUN wget -P /tmp "https://github.com/roadrunner-server/roadrunner/releases/downl
 
 COPY --from=ghcr.io/php/pie:bin /pie /usr/local/bin/pie
 
-# mongodb 1.21.0 (the previously pinned version) is blocked by a security
-# advisory (PKSA-r3zn-9sn1-sy2d, affects <1.21.2); 1.21.5 is the patched line.
+# mongodb <1.21.16 is blocked by security advisories; 1.21.16 is the patched 1.21 line.
 # sockets is required by spiral/roadrunner-worker (the RoadRunner reference server).
 RUN docker-php-ext-install zip pcntl pdo_mysql mysqli pdo_pgsql sockets && \
-    pie install mongodb/mongodb-extension:1.21.5
+    pie install mongodb/mongodb-extension:1.21.16
 
 # amqp is required only by the AMQP parity tests: they compare the calque in
 # SConcur\Features\Amqp against the live PECL extension instead of against

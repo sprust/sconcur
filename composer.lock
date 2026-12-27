@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5562e83f1957a983caf5072339842616",
+    "content-hash": "7df32e05f10a6515fe3338759058d074",
     "packages": [
         {
             "name": "psr/http-client",
@@ -5550,12 +5550,12 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": "^8.4"
+        "php": "~8.4.0"
     },
     "platform-dev": {
         "ext-amqp": "2.2.0",
         "ext-mongodb": "^1.21",
         "ext-redis": "6.3.0"
     },
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }

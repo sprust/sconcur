@@ -30,17 +30,22 @@ vendor/bin/sconcur-load ./ext             # a directory → <directory>/sconcur.
 vendor/bin/sconcur-load ./ext/sconcur.so  # or an exact file path
 ```
 
+- Checks the runtime environment up-front: Linux, non-thread-safe (NTS) PHP 8.4,
+  `x86_64`. Other platforms or PHP versions must build from `ext/build.sh`.
 - If the path is an existing directory, the file is saved as
   `<directory>/sconcur.so`; otherwise the argument is treated as a full file path.
 - The destination directory must exist. Write permissions are checked up-front:
   an existing file must be overwritable, otherwise the directory must be writable.
-- The download goes into a temporary file `<path>.tmp` and is then atomically
-  renamed, so the target is never left half-written. On error or an empty response
-  the temporary file is removed.
+- Downloads `sconcur.so.sha256` from the same release and verifies both
+  `Content-Length` and the SHA-256 digest before atomically renaming a unique
+  temporary file into place (pass `--skip-checksum` only for older releases without
+  a `.sha256` asset). On error, truncation, or hash mismatch the temporary file is
+  removed.
 - GitHub redirects to the CDN are followed automatically; any status other than
   `200` is an error with no file written.
-- Return codes: `0` — downloaded, `1` — error (missing argument, missing directory,
-  no permission, bad HTTP status, empty file). Errors go to `STDERR`.
+- Return codes: `0` — downloaded, `1` — error (unsupported platform, missing
+  argument, missing directory, no permission, bad HTTP status, truncated download,
+  checksum mismatch). Errors go to `STDERR`.
 
 After downloading, enable the extension with an interpreter flag:
 

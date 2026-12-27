@@ -26,6 +26,7 @@ RUN apt-get update && \
       libpq-dev \
       libssl-dev \
       librabbitmq-dev \
+      libtool \
       unzip && \
     rm -rf /var/lib/apt/lists/*
 
@@ -61,7 +62,7 @@ RUN docker-php-ext-install pcntl pdo_mysql pdo_pgsql sockets
 # the live native extension rather than against literals written down once. The
 # library itself needs no PHP extension beyond its own. Pinned exactly, like the
 # composer constraints they mirror.
-RUN pie install mongodb/mongodb-extension:1.21.5 && \
+RUN pie install mongodb/mongodb-extension:1.21.16 && \
     pie install php-amqp/php-amqp:2.2.0 && \
     pie install phpredis/phpredis:6.3.0
 

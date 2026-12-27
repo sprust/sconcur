@@ -95,11 +95,14 @@ Everything is on the master's `panelPort`.
 - `GET /api/stats` — the pool aggregate. The format follows `Accept`:
   `application/json` → JSON, `text/html` → HTML, anything else (no header, `*/*`,
   `text/plain`) → Prometheus metrics.
-- `GET /` — the live HTML panel (meta-refresh every 2 s; the link carries the
-  token).
+- `GET /` — the live HTML panel (meta-refresh every 2 s without embedding the token
+  in the page body; responses carry `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`).
 - `GET /events` — an SSE stream: one JSON aggregate a second.
 - Authorization — `Authorization: Bearer <token>`, compared in constant time; for
   the browser `?token=<token>` is also accepted.
+- Non-SSE clients that do not send a complete request within 5 seconds are
+  disconnected so unauthenticated slow connections cannot exhaust the client cap.
 - A wrong or missing token gives `404` (not `401`, to avoid revealing the
   endpoint), as does any other path; a non-`GET` method with a valid token gives
   `405`.
@@ -114,6 +117,7 @@ Under the master two parameters are enough; the rest is derived from `runtimeDir
 |---|---|---|
 | `panelPort` | panel/endpoint port; needed together with the token | `0` (off) |
 | `adminToken` | endpoint token; needed together with the port | empty (off) |
+| `panelHost` | bind address for the panel HTTP listener (`0.0.0.0` to expose externally) | `127.0.0.1` |
 
 The worker reads its part from env (the master sets it; set it by hand only when
 running without a master):

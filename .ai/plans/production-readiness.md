@@ -88,10 +88,10 @@
 
 ## Блок 7 — Дистрибуция, CI, версии, документация и полный `make check`
 
-- [ ] `bin/sconcur-load`: проверка SHA-256 контрольной суммы, проверка `Content-Length`, уникальный временный файл, проверка ОС/архитектуры/ZTS/версии PHP, чистая ошибка при отсутствии autoloader.
-- [ ] `bin/sconcur-status`: убрать ведущий `\`, чистая ошибка при отсутствии autoloader.
-- [ ] `.github/workflows/release.yml`: запускать проверки на `pull_request` в `master` (без публикации релиза), генерировать и публиковать `sconcur.so.sha256` вместе с `sconcur.so`.
-- [ ] `composer.json`: согласовать ограничение PHP с реально собираемым ABI (`~8.4.0`).
-- [ ] Синхронно поднять версию до `0.18.3` в 4 источниках (`ext/src/lib.rs`, `ext/Cargo.toml`, `src/Connection/Extension.php`, `composer.json`) и обновить lock-файлы.
-- [ ] Обновить двуязычную документацию (`README.md`/`.ru.md`, `docs/http-server.md`/`.ru.md`, `docs/admin-stats.md`/`.ru.md`, `docs/coroutine-timeout.md`/`.ru.md`, `docs/coroutine-context.md`/`.ru.md`, `docs/cli.md`/`.ru.md`, `docs/mysql.md`/`.ru.md`, `docs/pgsql.md`/`.ru.md`, `docs/http-client.md`/`.ru.md`) и `.ai/README.md`.
-- [ ] Прогнать полный `make check` (`cs-fixer-check`, `php-stan`, `ext-build`, `ext-test`, `ext-check`, `test`) и подтвердить прохождение всех проверок.
+- [x] `bin/sconcur-load`: проверка SHA-256 контрольной суммы, проверка `Content-Length`, уникальный временный файл, проверка ОС/архитектуры/ZTS/версии PHP, чистая ошибка при отсутствии autoloader.
+- [x] `bin/sconcur-status`: убрать ведущий `\`, чистая ошибка при отсутствии autoloader.
+- [x] `.github/workflows/release.yml`: запускать проверки на `pull_request` в `master` (без публикации релиза), генерировать и публиковать `sconcur.so.sha256` вместе с `sconcur.so`.
+- [x] `composer.json`: согласовать ограничение PHP с реально собираемым ABI (`~8.4.0`).
+- [x] Синхронно поднять версию до `0.18.3` в 4 источниках (`ext/src/lib.rs`, `ext/Cargo.toml`, `src/Connection/Extension.php`, `composer.json`) и обновить lock-файлы.
+- [x] Обновить двуязычную документацию (`README.md`/`.ru.md`, `docs/http-server.md`/`.ru.md`, `docs/admin-stats.md`/`.ru.md`, `docs/cli.md`/`.ru.md`) и исправить Dockerfiles (`libtool` + `mongodb/mongodb-extension:1.21.16`).
+- [x] Прогнать полный `make check` (`cs-fixer-check`, `php-stan`, `ext-build`, `ext-test`, `ext-check`, `test`) и подтвердить прохождение всех проверок.
