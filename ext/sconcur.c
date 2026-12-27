@@ -94,8 +94,6 @@ static void sconcur_interrupt_function(zend_execute_data *execute_data)
 
         zval callback;
         zval retval;
-        zend_fiber *previous_fiber = sconcur_preempting_fiber;
-        int previous_main = sconcur_preempting_main;
 
         /* Hold a local copy so disarmPreemption()/armPreemption() in another
          * fiber cannot destroy the callback while this fiber is suspended
@@ -113,8 +111,15 @@ static void sconcur_interrupt_function(zend_execute_data *execute_data)
             zval_ptr_dtor(&retval);
         }
 
-        sconcur_preempting_fiber = previous_fiber;
-        sconcur_preempting_main = previous_main;
+        /* Fibers resume in FIFO (non-LIFO) order, so never restore a previous
+         * fiber pointer across a suspend: only clear the slot if this fiber
+         * (or main) still owns it. */
+        if (current_fiber == NULL) {
+            sconcur_preempting_main = 0;
+        } else if (sconcur_preempting_fiber == current_fiber) {
+            sconcur_preempting_fiber = NULL;
+        }
+
         zval_ptr_dtor(&callback);
 
         /*

@@ -471,6 +471,10 @@ async fn serve_connection(
         }
     }
 
+    // Cancel read_stopped so any task parked inside MessageState::next()
+    // (holding OwnedReadHalf) exits promptly and releases the OS TCP socket FD.
+    pending.close();
+
     // Once the write loop stops consuming, a handler still trying to write is
     // released by the command channel closing with this scope.
     registries()

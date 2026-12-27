@@ -489,14 +489,14 @@ fn origin_allowed(request: &Request<hyper::body::Incoming>, config: &Config) -> 
         return true;
     }
 
-    let Some(origin) = request
-        .headers()
-        .get(hyper::header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(raw_origin) = request.headers().get(hyper::header::ORIGIN) else {
         // No Origin header at all is a non-browser client, which the browser
         // same-origin rule was never about.
         return true;
+    };
+
+    let Ok(origin) = raw_origin.to_str() else {
+        return false;
     };
 
     let host = origin

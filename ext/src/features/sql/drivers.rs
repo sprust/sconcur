@@ -316,6 +316,7 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
             let mut sent_columns = false;
             let mut result_set_ended = false;
             let mut deferred_error: Option<String> = None;
+            let mut needs_deallocate = false;
 
             {
                 let mut stream = (&mut **conn_guard.connection_mut())
@@ -327,20 +328,29 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                         Ok(Either::Right(row)) => {
                             if result_set_ended {
                                 deferred_error = Some(MULTI_RESULT_SET.to_string());
-                                while stream.next().await.is_some() {}
+                                while let Some(rest) = stream.next().await {
+                                    if rest.is_err() {
+                                        needs_deallocate = true;
+                                    }
+                                }
 
                                 break;
                             }
 
                             if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
                                 deferred_error = Some(String::new());
-                                while stream.next().await.is_some() {}
+                                while let Some(rest) = stream.next().await {
+                                    if rest.is_err() {
+                                        needs_deallocate = true;
+                                    }
+                                }
 
                                 break;
                             }
                         }
                         Err(error) => {
                             deferred_error = Some(format!("query error: {error}"));
+                            needs_deallocate = true;
 
                             // Drain until ReadyForQuery so sqlx leaves the connection clean
                             // for the DEALLOCATE below.
@@ -353,7 +363,11 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
             }
 
             if let Some(error_text) = deferred_error {
-                if let Some(name) = &prepared.name {
+                if !needs_deallocate {
+                    // Draining the simple query to completion without DB error
+                    // already executed its trailing `; DEALLOCATE {name}`.
+                    conn_guard.mark_clean();
+                } else if let Some(name) = &prepared.name {
                     // Run DEALLOCATE before sending RowMessage::Error so the caller
                     // cannot cancel/drop this task before session cleanup finishes.
                     let deallocate = format!("DEALLOCATE {name}");
@@ -386,24 +400,24 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
 /// detached and closed (never returned to the pool with a leaked `sconcur_N`
 /// statement or unread wire rows) if the query/exec future is dropped mid-flight
 /// due to timeout, flow cancellation, or early cursor close.
-struct PgPreparedGuard {
+pub(super) struct PgPreparedGuard {
     connection: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
     needs_cleanup: bool,
 }
 
 impl PgPreparedGuard {
-    fn new(connection: sqlx::pool::PoolConnection<sqlx::Postgres>, needs_cleanup: bool) -> Self {
+    pub(super) fn new(connection: sqlx::pool::PoolConnection<sqlx::Postgres>, needs_cleanup: bool) -> Self {
         PgPreparedGuard {
             connection: Some(connection),
             needs_cleanup,
         }
     }
 
-    fn connection_mut(&mut self) -> &mut sqlx::pool::PoolConnection<sqlx::Postgres> {
+    pub(super) fn connection_mut(&mut self) -> &mut sqlx::pool::PoolConnection<sqlx::Postgres> {
         self.connection.as_mut().expect("connection active until drop")
     }
 
-    fn mark_clean(&mut self) {
+    pub(super) fn mark_clean(&mut self) {
         self.needs_cleanup = false;
     }
 }
@@ -536,6 +550,7 @@ async fn pump_transaction(
             }
 
             let mut deferred_error: Option<String> = None;
+            let mut needs_deallocate = false;
 
             {
                 let mut stream =
@@ -548,20 +563,29 @@ async fn pump_transaction(
                         Ok(Either::Right(row)) => {
                             if result_set_ended {
                                 deferred_error = Some(MULTI_RESULT_SET.to_string());
-                                while stream.next().await.is_some() {}
+                                while let Some(rest) = stream.next().await {
+                                    if rest.is_err() {
+                                        needs_deallocate = true;
+                                    }
+                                }
 
                                 break;
                             }
 
                             if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
                                 deferred_error = Some(String::new());
-                                while stream.next().await.is_some() {}
+                                while let Some(rest) = stream.next().await {
+                                    if rest.is_err() {
+                                        needs_deallocate = true;
+                                    }
+                                }
 
                                 break;
                             }
                         }
                         Err(error) => {
                             deferred_error = Some(format!("query error: {error}"));
+                            needs_deallocate = true;
 
                             while stream.next().await.is_some() {}
 
@@ -571,18 +595,19 @@ async fn pump_transaction(
                 }
             }
 
+            if !needs_deallocate
+                && let Some(name) = &prepared.name
+                && let Some(pos) = pending_deallocate.iter().rposition(|item| item == name)
+            {
+                pending_deallocate.remove(pos);
+            }
+
             if let Some(error_text) = deferred_error {
                 if !error_text.is_empty() {
                     let _ = sender.send(RowMessage::Error(error_text)).await;
                 }
 
                 return;
-            }
-
-            if let Some(name) = &prepared.name
-                && let Some(pos) = pending_deallocate.iter().rposition(|item| item == name)
-            {
-                pending_deallocate.remove(pos);
             }
         }
     }

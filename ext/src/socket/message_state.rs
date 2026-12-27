@@ -164,8 +164,9 @@ impl StateContract for MessageState {
 
     fn close(&self) -> StateCloseFuture<'_> {
         Box::pin(async move {
-            // The connection itself is closed by its owner (the server's
-            // connection task); nothing to do here.
+            // Wake any reader parked inside next() so OwnedReadHalf (and the
+            // underlying TCP socket FD) is dropped promptly on state close.
+            self.read_stopped.cancel();
         })
     }
 }

@@ -55,21 +55,27 @@ class RowsResult implements Iterator
             return;
         }
 
-        if ($this->items === null) {
-            if ($this->isLastBatch) {
-                $this->isFinished = true;
+        try {
+            if ($this->items === null) {
+                if ($this->isLastBatch) {
+                    $this->isFinished = true;
 
-                return;
+                    return;
+                }
+
+                $taskResult = FeatureExecutor::next(
+                    taskKey: $this->taskKey,
+                );
+
+                $this->setTaskResult($taskResult);
             }
 
-            $taskResult = FeatureExecutor::next(
-                taskKey: $this->taskKey,
-            );
+            $this->nextItem();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
 
-            $this->setTaskResult($taskResult);
+            throw $exception;
         }
-
-        $this->nextItem();
     }
 
     public function key(): mixed

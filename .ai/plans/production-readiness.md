@@ -129,3 +129,12 @@
 - [x] `src/Telemetry/TelemetryRuntime.php`, `Collector.php`, `Snapshot.php`, `PanelServer.php`: цикл с монотонным дедлайном и защитой от `stream_select() === false` busy-spin; `Collector::MAX_CONNECTIONS = 256` и `sweepIdleConnections()`; скалярная валидация `Snapshot`; IPv6-скобки, case-insensitive `Bearer`, security-заголовки в `PanelServer`.
 - [x] `src/Worker/WorkerMaster.php`, `MasterControl.php`: цикл `reapAndLog()` после `SIGKILL` в `stopRemainingWorkers()`; запуск телеметрии до `buildPools()` и проверка `isEnabled()`; валидация `$name` в `MasterControl`.
 - [x] `bin/sconcur-load`, `.github/workflows/release.yml`, `docker/*/Dockerfile`, двуязычная документация: строгий разбор аргументов, `--help`, лимит чтения `.sha256`, сохранение прав `0644`, явный `ssl` verify; `bin/**` и минимальные права в CI; `COPY --from=composer:2`; актуализация `README*` (`GLIBC_2.34`, `pcntl_fork`), `docs/websocket-server*`, `docs/http-client*`, `docs/worker-master*`, `docs/cli*`.
+
+## Проход 3 — Финальное закрытие замечаний 3-го аудита
+
+- [x] `.github/workflows/release.yml`: вынесена публикация релиза в отдельную job `release` со статическим `permissions: { contents: write }` (устранено невалидное выражение `${{ ... }}` в `permissions:`).
+- [x] `ext/sconcur.c`: исправлено восстановление `sconcur_preempting_fiber` / `sconcur_preempting_main` для FIFO-переключения фибр (очистка только владельцем слота, без отката к `previous_fiber`).
+- [x] `ext/src/features/socketserver/mod.rs`, `ext/src/socket/message_state.rs`: вызов `pending.close()` после цикла записи и `read_stopped.cancel()` в `MessageState::close()` (устранена утечка TCP FD/задачи при закрытии с `readTimeoutMs = 0`).
+- [x] `ext/src/features/httpserver/server.rs`: перенос `active_requests` обратно до `slots.acquire_owned()` (исключён обрыв запросов в очереди по `idle_expired`) и явный `builder.header_read_timeout(timeouts.read_header)` (отключает дефолт 30s в hyper при `0`).
+- [x] `ext/src/features/sql/transactions.rs`, `drivers.rs`, `dsn.rs`: `PgPreparedGuard` в `TransactionSession::finalize()`, отсутствие повторного `DEALLOCATE` после чисто дочитанного simple-query на early-break, запрет `#` в `session_value()`.
+- [x] `ext/src/features/wsserver/mod.rs`, `src/Features/HttpServer/HttpServer.php`, `WorkerMaster.php`, `bin/sconcur-load`, `RowsResult.php`, `IteratorResult.php`: отказ на не-UTF-8 `Origin`, защищённый `$fallback->getBody()->__toString()`, `..` в `WorkerMaster::$name`, обязательная проверка `is_writable($targetDirectory)`, `$isFinished = true` при ошибке в `next()`.

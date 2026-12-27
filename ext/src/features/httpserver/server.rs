@@ -450,9 +450,13 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
 
         async move {
             seen.store(true, Ordering::Release);
+            active.fetch_add(1, Ordering::AcqRel);
+            notify.notify_one();
 
-            // Acquire the concurrency slot before marking the connection active
-            // (so queued connections still respect shutdown/timeout bounds).
+            let _active_guard = ActiveRequestGuard { active, notify };
+
+            // Bounded by force_close and handler_timeout so queued requests
+            // return 503 instead of being killed silently by idle_expired.
             let _permit = match &context.slots {
                 Some(slots) => {
                     let acquired = tokio::select! {
@@ -481,11 +485,6 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
                 None => None,
             };
 
-            active.fetch_add(1, Ordering::AcqRel);
-            notify.notify_one();
-
-            let _active_guard = ActiveRequestGuard { active, notify };
-
             let mut response = serve_request(
                 context.registries,
                 request,
@@ -513,9 +512,10 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new());
 
-    if let Some(read_header) = timeouts.read_header {
-        builder.header_read_timeout(read_header);
-    }
+    // Always set explicitly: passing None disables hyper's default 30s
+    // header_read_timeout when readHeaderTimeoutMs == 0 so long idle keep-alive
+    // connections are governed only by idleTimeoutMs.
+    builder.header_read_timeout(timeouts.read_header);
 
     let io = TokioIo::new(WriteTimeoutStream::new(stream, timeouts.write));
     let connection = builder.serve_connection(io, service);

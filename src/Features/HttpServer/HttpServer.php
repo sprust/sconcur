@@ -311,9 +311,17 @@ readonly class HttpServer
             } catch (FlowStoppedException $exception) {
                 throw $exception;
             } catch (Throwable $exception) {
-                $fallback    = self::handleError($onError, $responseFactory, $exception, $request);
-                $response    = $fallback;
-                $bodyContent = $fallback->getBody()->__toString();
+                $fallback = self::handleError($onError, $responseFactory, $exception, $request);
+                $response = $fallback;
+
+                try {
+                    $bodyContent = $fallback->getBody()->__toString();
+                } catch (FlowStoppedException $stopped) {
+                    throw $stopped;
+                } catch (Throwable) {
+                    $response    = self::plainResponse($responseFactory, 500, 'Internal Server Error');
+                    $bodyContent = 'Internal Server Error';
+                }
             }
 
             FeatureExecutor::execNoResult(

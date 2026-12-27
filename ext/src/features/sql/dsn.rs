@@ -270,6 +270,7 @@ fn session_value(name: &str, value: &str) -> Result<(), String> {
         || value.contains('\0')
         || value.contains('\r')
         || value.contains('\n')
+        || value.contains('#')
         || value.contains("--")
         || value.contains("/*");
 

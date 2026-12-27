@@ -123,9 +123,9 @@ class WorkerMaster
     ) {
         // The name is a path component (lock/state/log file prefix) and a glob pattern for
         // log pruning, so it is kept to a safe charset — no "/", no glob meta.
-        if (preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
+        if (preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1 || str_contains($name, '..')) {
             throw new InvalidConfigException(
-                message: sprintf('master "%s": the name may contain only letters, digits, ".", "_" and "-"', $name),
+                message: sprintf('master "%s": the name may contain only letters, digits, ".", "_" and "-" (no "..")', $name),
             );
         }
 

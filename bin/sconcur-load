@@ -99,15 +99,14 @@ if (!is_dir($targetDirectory)) {
     $fail(sprintf('target directory "%s" does not exist.', $targetDirectory));
 }
 
-// Check up-front that we can write where the file will land, so a long download does not
-// fail at the final step. An existing target must be overwritable; otherwise the
-// directory must be writable to create it.
-if (file_exists($targetPath)) {
-    if (!is_writable($targetPath)) {
-        $fail(sprintf('target file "%s" is not writable.', $targetPath));
-    }
-} elseif (!is_writable($targetDirectory)) {
+// Check up-front that we can create the sibling temp file and move it into place,
+// so a long download does not fail at the final step.
+if (!is_writable($targetDirectory)) {
     $fail(sprintf('target directory "%s" is not writable.', $targetDirectory));
+}
+
+if (file_exists($targetPath) && !is_writable($targetPath)) {
+    $fail(sprintf('target file "%s" is not writable.', $targetPath));
 }
 
 $version = Extension::REQUIRED_EXTENSION_VERSION;
