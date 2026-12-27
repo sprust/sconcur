@@ -96,9 +96,12 @@ Files::read(
 | `maxReadBytes` | refuses a read whose range is bigger than this with `FileTooLargeException`; 64 MiB by default, `0` lifts it |
 
 The limit bounds what the call asks for, not the file: reading a 1 KiB range out
-of a gigabyte file is allowed. It exists because a one-shot read holds that range
-twice — once in the extension and once in PHP. `readChunks()` has no such peak
-and no such limit.
+of a gigabyte file is allowed. When `maxReadBytes > 0`, the extension also caps the
+actual read to `maxReadBytes + 1` bytes so files reporting size `0` (such as
+`/proc/*`), FIFOs, or files growing during the read cannot exhaust memory before
+raising `FileTooLargeException`. The limit exists because a one-shot read holds
+that range twice — once in the extension and once in PHP. `readChunks()` has no
+such peak and no such limit.
 
 ```php
 Files::write(
@@ -133,7 +136,10 @@ Files::writeAtomic(path: '/var/app/cache/routes.php', contents: $compiled);
 Writes a temporary file beside the destination, flushes it to the disk and
 renames it over the target. A concurrent reader sees either the old contents or
 the new ones, never a half-write. The temporary file is a sibling because rename
-is atomic only within one filesystem.
+is atomic only within one filesystem; its name uses random bytes from `/dev/urandom`
+(UTF-8-safe truncated to `NAME_MAX`), created exclusively (`O_CREAT|O_EXCL`) with
+mode `0600`. When `timeoutMs` is set, one shared deadline covers stat, create,
+write, sync, chmod, and rename.
 
 `permissions` defaults to `0` here, which means "keep what the destination
 already has" (setuid, setgid and sticky bits excepted) — 0644 only for a file that
@@ -389,7 +395,10 @@ into a finished file and answers with the total.
 A `close()` that runs out of time or hits a transient error can be tried again:
 the extension keeps the session and its open file for exactly that, and the file
 is not removed — every chunk had been handed over and only the flush was in
-doubt.
+doubt. If `close()` is called while the coroutine is already unwinding (for
+example inside a `finally` block after `FlowStoppedException`), it cannot await the
+flush: it releases the handle, returns the last acknowledged `writtenBytes()`, and
+in `Create` mode the extension's abandon hook removes the unfinished file.
 
 Anything else ends the handle. A chunk that did not complete — cut off by a
 deadline or a stop, or failed part-way with an error — leaves the file holding
@@ -422,7 +431,7 @@ catches.
 | `UnexpectedFileTypeException` | a directory where a file was wanted, or the other way round, or a directory that still holds entries |
 | `FileTooLargeException` | the read's range is over `maxReadBytes`, or a line is over `maxLineBytes` |
 | `FileTimeoutException` | the deadline ran out |
-| `FileStoppedException` | the flow was stopped under the operation — `WaitGroup::stop()`, breaking out of `WaitGroup::iterate()` early, shutdown |
+| `FileStoppedException` | the extension returned a stopped task error (`files[stopped]`) while the call was still awaiting; note that `WaitGroup::stop()`, early break, `Deadline` and shutdown normally unwind the coroutine directly with `FlowStoppedException` |
 | `FileStreamClosedException` | the stream this handle names is gone: closed, cut off mid-chunk, or released with its flow |
 | `FileOperationException` | any other input-output failure |
 | `InvalidFileArgumentException` | the call itself is wrong |

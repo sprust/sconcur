@@ -71,9 +71,9 @@ handlers read as their own is shared by the whole process — see
    atomically requests a VM interrupt (`EG(vm_interrupt)`), which the engine
    notices at the next opcode boundary — function calls, loop back-edges, and the
    same checks opcache JIT inserts into compiled loops.
-3. The extension's handler, called on the PHP thread, invokes the scheduler's
-   preempt hook, which force-parks the running coroutine exactly like a `switch()`
-   with the quantum elapsed. It skips the states listed under
+3. The extension's handler, called on the PHP thread, invokes `Scheduler::preempt()`,
+   which force-parks the running coroutine exactly like a `switch()` with the
+   quantum elapsed. It skips the states listed under
    [Safety guards](#safety-guards). When the work ends the timer is disarmed.
 4. While the PHP thread is parked inside a blocking wait call (an idle server
    waiting for the next request), the timer requests no interrupts: no PHP code
@@ -117,10 +117,13 @@ try {
 }
 ```
 
-`enablePreemption(int $quantumMs = 5)` registers the scheduler's preempt hook with
+`enablePreemption(int $quantumMs = 5)` registers `Scheduler::preempt()` with
 the extension's interrupt timer — the same wiring the servers use, with the same
-guards. Re-enabling replaces the previous timer. Always disable in `finally`: the
-timer keeps firing until `disablePreemption()` or process shutdown.
+guards. Re-enabling replaces the previous timer. Passing `quantumMs <= 0` throws
+`Error`, and arming preemption is refused inside a `WorkerMaster` process (where
+the extension blocks runtime threads so `fork()` stays safe). Always disable in
+`finally`; the extension also disarms the timer automatically on PHP request
+shutdown (`RSHUTDOWN`, e.g. under PHP-FPM) and when the runtime is destroyed.
 
 Preemption is also what lets a [coroutine timeout](coroutine-timeout.md) reach code
 that never suspends: the deadline is delivered from the same hook, so without the
@@ -184,6 +187,11 @@ switch would corrupt engine or scheduler bookkeeping:
 - inside a suspend transition — between announcing a suspend (registering a
   nested-group waiter, handing a task to the scheduler) and the `Fiber::suspend`
   itself, where parking would desynchronize result routing;
+- re-entrantly on the same fiber or main thread — the interrupt handler tracks
+  in-flight interrupts per fiber/main context (so suspending into another coroutine
+  still allows that coroutine to be preempted cleanly) and copies the callback
+  locally before invoking it so concurrent `disablePreemption()` cannot invalidate
+  the active call;
 - outside tracked coroutines: the scheduler loop and synchronous code are never
   parked.
 

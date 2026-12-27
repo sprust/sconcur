@@ -44,7 +44,9 @@ $waitGroup->add(
 The two are the same mechanism. `Deadline::run()` bounds a piece of work and nests;
 `add(timeoutMs: …)` bounds a callback from its first line, which is what you want when
 the caller — not the callback — decides how long it may take. Both take `0` to mean no
-deadline, and refuse a negative one.
+deadline, reject a negative value with `InvalidCoroutineTimeoutException`, and
+saturate very large `$timeoutMs` values to `PHP_INT_MAX` nanoseconds instead of
+overflowing.
 
 ## Catching it is what keeps it local
 
@@ -142,7 +144,7 @@ The scheduler enforces it at the points where it already takes control:
 | --- | --- |
 | waiting for a task (any SConcur I/O, `Sleeper`) | unwound at the deadline, wherever it waits |
 | parked by `Scheduler::switch()` | unwound before it would have been resumed |
-| running PHP, with preemption armed | unwound by the preemption hook, between two opcodes |
+| running PHP, with preemption armed | unwound in `Scheduler::preempt()`, between two opcodes |
 | running PHP, without preemption | unwound at its next suspension point |
 | inside a boundary call | not unwound until the call returns |
 

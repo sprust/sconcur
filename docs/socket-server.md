@@ -19,7 +19,10 @@ its machinery (the accept stream the extension feeds into PHP by itself,
 The byte stream is sliced into frames by a length-prefix scheme: a `uint32`
 big-endian payload length, then the payload — `[len=5]hello[len=3]bye`. The same
 format in both directions: binary-safe, no escaping, with the
-`maxMessageBytes` limit on inbound frames. The client frames the same way:
+`maxMessageBytes` limit on inbound frames and `uint32` max (`4 GiB - 1`) on
+outbound frames. Inbound frames above 64 KiB are read incrementally so a 4-byte
+length header alone cannot trigger an upfront multi-megabyte allocation before the
+bytes arrive. The client frames the same way:
 `fwrite($connection, pack('N', strlen($data)) . $data)`.
 
 ## Quick start
@@ -88,8 +91,8 @@ The `SocketServer` constructor; the PHP defaults mirror the extension's.
 | --- | --- | --- |
 | `address` | `0.0.0.0:9100` | listener address `host:port`, bound with `SO_REUSEPORT` — see [scaling across cores](http-server.md#scaling-across-cores-so_reuseport) |
 | `readTimeoutMs` | `0` (off) | idle timeout while waiting for an inbound frame in `read()`; on expiry `read()` returns `null`. A push-only handler that never reads is unaffected |
-| `writeTimeoutMs` | `30000` | max time to write one frame to the client |
-| `maxMessageBytes` | `1048576` (1 MiB) | length limit of one inbound frame; exceeding it ends the connection's input |
+| `writeTimeoutMs` | `30000` | max time to write one frame to the client (`0` — default `30000` ms) |
+| `maxMessageBytes` | `1048576` (1 MiB) | length limit of one inbound frame (`0` — default `1048576` bytes); exceeding it ends the connection's input |
 | `maxConcurrency` | `0` (unlimited) | max connections served at once; excess ones wait for a free slot |
 | `handlerTimeoutMs` | `0` (unlimited) | how long one connection handler may run before it is unwound where it stands — see [coroutine timeout](coroutine-timeout.md) |
 | `maxConnections` | `0` (unlimited) | stop the server after N served connections (a guard against leaks); spread under the master, see [restart policy](worker-master.md#restart-policy-and-maxrequests) |
@@ -107,7 +110,9 @@ Concurrency is between connections: each lives in its own coroutine, and every
 `read()`/`write()` suspends it cooperatively without blocking the others.
 `maxConcurrency` bounds the number of connections served at once (the slot is held
 for the connection's whole lifetime); excess connections are accepted on the socket
-but not handled until a slot frees up.
+but not handled until a slot frees up. Independently of `maxConcurrency`, the
+extension caps concurrent accepted TCP connections at `4096` when
+`maxConcurrency === 0`, or `clamp(maxConcurrency * 2, 256, 8192)`.
 
 > A handler stuck in a native call (`sleep`, synchronous PDO/`curl`) freezes the
 > single PHP thread — nothing preempts a native call. A CPU loop in PHP code is
@@ -118,9 +123,11 @@ but not handled until a slot frees up.
 
 If the handler throws, the exception is caught, the connection is closed, and the
 `onError: Closure(Throwable, Connection): void` hook may observe it and push a
-final frame before the close. In ordinary code `write` throws
-`SocketServerConnectionClosedException` once the client has disconnected — catch it
-to stop the push loop, or let it unwind the coroutine.
+final frame before the close. `FlowStoppedException` (handler timeout or shutdown
+unwind) bypasses `onError` and propagates so the coroutine unwinds cleanly. In
+ordinary code `write` throws `SocketServerConnectionClosedException` once the
+client has disconnected — catch it to stop the push loop, or let it unwind the
+coroutine.
 
 ```php
 $server = new SocketServer(
@@ -193,7 +200,8 @@ new WorkerGroupConfig(
 ```
 
 `SocketServer::fromArgs($_SERVER['argv'])` builds the same server from `--key=value`
-flags, for a script that runs one on its own.
+flags (plus an optional `?Closure $onError = null` argument), for a script that
+runs one on its own.
 
 ## Limits
 

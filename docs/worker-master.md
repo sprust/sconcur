@@ -182,10 +182,12 @@ What this asks of the application:
 ## Parameters
 
 Both objects check what they are given as they are built and throw
-`InvalidConfigException` on what cannot work: a name outside `[A-Za-z0-9._-]` (the
-master's is a path component and a rotation glob, a group's goes into the journal and
-the process title), a negative count or timeout, a watchdog threshold or
-a ready timeout below its floor, two groups with one name, a master with no group.
+`InvalidConfigException` on what cannot work: a name outside `[A-Za-z0-9._-]` or
+containing `..` (validated in `WorkerMaster`, `WorkerGroupConfig`, and
+`MasterControl`, since the master's name is a path component and a rotation glob,
+and a group's goes into the journal and the process title), a negative count or
+timeout, a watchdog threshold or a ready timeout below its floor, two groups with
+one name, a master with no group.
 
 ### `WorkerMaster`
 
@@ -198,9 +200,9 @@ a ready timeout below its floor, two groups with one name, a master with no grou
 | `rotateDays` | `3` | How many days to keep log files, access-line files included; `0` keeps them all. |
 | `logTo` | `LogTarget::File` | `File` \| `Stdout` \| `Both` (for `docker logs` — `Stdout`/`Both`). |
 | `panelPort` | `0` (off) | Port of the built-in [telemetry panel](admin-stats.md); needs `adminToken`. |
-| `panelHost` | `127.0.0.1` | Bind host of the built-in telemetry panel (`127.0.0.1` by default; set `0.0.0.0` explicitly only on a trusted network or behind TLS). |
 | `adminToken` | empty (off) | Panel Bearer token; needs `panelPort`. |
 | `onWatchdogEvent` | `null` | Called when the [watchdog](#stuck-worker) acts on a worker. |
+| `panelHost` | `127.0.0.1` | Bind host of the built-in telemetry panel (`127.0.0.1` by default; set `0.0.0.0` explicitly only on a trusted network or behind TLS). |
 
 ### `WorkerGroupConfig`
 
@@ -224,6 +226,9 @@ a ready timeout below its floor, two groups with one name, a master with no grou
 [never came up](#a-group-that-never-comes-up). It throws when it cannot start: another
 master holds the lock (`MasterAlreadyRunningException`), a directory cannot be created or
 written (`RuntimePathException`), the process cannot fork (`ForkRefusedException`).
+When the master creates `runtimeDir` or `logDir`, it uses `0700` permissions. If the
+supervision loop exits via an unexpected exception, its `finally` cleanup still
+terminates remaining spawned workers before re-throwing.
 
 Stop it with `SIGTERM`/`SIGINT`, or from another process with `MasterControl::stop()`
 (see [single instance and state](#single-instance-and-state)). Under systemd or
@@ -530,7 +535,9 @@ the group is part of it because a slot index only names a worker together with i
 
 The master reads the workers' `stdout`/`stderr` and writes them into the same log
 (stderr → `ERROR`, stdout → `INFO`), so crash output and the worker's access log are
-preserved next to the exit record.
+preserved next to the exit record. Pipe reads are bounded to `256 KiB` per worker
+per tick and partial-line buffers to `1 MiB` (longer lines are flushed in chunks)
+so a noisy worker cannot exhaust master memory or stall the supervision loop.
 
 Records are buffered and flushed once per supervision tick (~100 ms), not per line;
 where they go is `logTo` (`Stdout` or `Both` for `docker logs` and journald).
@@ -615,7 +622,8 @@ $control->stop();        // remove the state file and wait for the master to exi
 ```
 
 `isRunning()` takes the same `flock` the master holds rather than trusting the pid in the
-state file, which is immune to a stale state and to PID reuse. `stop()` answers `true`
+state file, which is immune to a stale state and to PID reuse (and throws
+`RuntimePathException` if an existing lock file cannot be opened). `stop()` answers `true`
 once no master runs — at once when none did — and `false` when it is still running at
 the deadline; it goes on stopping, so with a longer `shutdownTimeoutMs` ask again.
 

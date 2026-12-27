@@ -4,8 +4,7 @@ English | [Русский](bench-catalog.ru.md)
 
 Every benchmark, soak and profiling tool in the repository, laid out the way the files
 are, with the command that runs it and what it is for. The numbers they produce are in
-[benchmarks](benchmarks.md) and [load testing](load-testing.md); how to read a soak is in
-[.ai/soak-analysis.md](../.ai/soak-analysis.md).
+[benchmarks](benchmarks.md) and [load testing](load-testing.md).
 
 ## Before you run
 
@@ -28,7 +27,8 @@ are, with the command that runs it and what it is for. The numbers they produce 
 
 The per-operation scripts run on one harness (`lib/benchmarker.php`) and print three
 modes side by side: native (the plain PHP driver or function), sync (the SConcur
-feature outside a `WaitGroup`) and async (the same calls fanned out in a `WaitGroup`).
+feature outside a `WaitGroup`) and async (the same calls running concurrently in a
+`WaitGroup`).
 They take `c="<calls> <log>"`: the calls per mode (5 by default) and `1` to print every
 call. The DB scripts work against a seeded dataset of 100 000 rows
 (`SCONCUR_BENCH_DATASET`, which `db/runs.sh` sets), each mode on its own id range.
@@ -50,8 +50,8 @@ tests/benchmarks/
 │   ├── sleeper.php                   make bench-sleeper c="<calls> <log>"
 │   │                                 1 ms sleeps: Sleeper outside and inside a WaitGroup
 │   ├── fan-out.php                   make bench-fan-out
-│   │                                 cost per member of a wide fan-out on both sides of the
-│   │                                 1024-result buffer, the backpressure path
+│   │                                 cost per member when many coroutines run at once on both
+│   │                                 sides of the 1024-result buffer (waiting when full)
 │   ├── nested-fan-out.php            make bench-nested-fan-out
 │   │                                 cost per member of a WaitGroup created in a coroutine
 │   ├── coordination-profile.php      make bench-coordination
@@ -145,14 +145,14 @@ tests/benchmarks/
 │   │   ├── make bench-http-load-stats-empty   ROUTE=/ and PIN_SERVERS=group: the ceiling
 │   │   ├── make bench-http-load-stats-big     ROUTE=/big/$(BODY_BYTES): the cost of a body
 │   │   └── make bench-http-load-soak          MODE=soak: 10 min, RSS trend and slope
-│   ├── rr-load-stats.sh              make bench-rr-load-stats[-empty|-soak]  (host, wrk)
-│   │                                 the same harness against RoadRunner on native drivers;
-│   │                                 make bench-rr-sconcur-load-stats: SConcur in its workers;
-│   │                                 make rr-serve: the server alone, in the foreground
-│   ├── swoole-load-stats.sh          make bench-swoole-load-stats[-empty|-soak]  (host, wrk)
-│   │                                 the same against Swoole; make bench-swoole-coro-load-stats:
-│   │                                 its own coroutine fan-out; make swoole-serve: the server
-│   │                                 alone, in the foreground
+│   ├── rr-load-stats.sh              make bench-rr-load-stats[-empty] / make bench-rr-load-soak
+│   │                                 (host, wrk): the same harness against RoadRunner on native
+│   │                                 drivers; make bench-rr-sconcur-load-stats: SConcur in its
+│   │                                 workers; make rr-serve: the server alone, in the foreground
+│   ├── swoole-load-stats.sh          make bench-swoole-load-stats[-empty] / make bench-swoole-load-soak
+│   │                                 (host, wrk): the same against Swoole;
+│   │                                 make bench-swoole-coro-load-stats: Swoole concurrent
+│   │                                 coroutines; make swoole-serve: the server alone, foreground
 │   ├── nginx-proxy.sh                nginx in front of a DISTINCT_PORTS pool, per-request
 │   │                                 balancing (the dispatch experiment, bench-docs --proxy)
 │   └── mixed-profile.lua             WRK_SCRIPT: mostly cheap requests, a few heavy ones
@@ -168,7 +168,7 @@ tests/benchmarks/
 │   ├── throughput.php                make bench-ws-throughput: ping round trips per second
 │   ├── server-io.php                 make bench-ws-server-io
 │   ├── server-cpu.php                make bench-ws-server-cpu
-│   ├── load-stats.sh                 make bench-ws-load-stats[-empty|-soak]
+│   ├── load-stats.sh                 make bench-ws-load-stats[-empty] / make bench-ws-load-soak
 │   │                                 the "all" message under load, a worker per core, with
 │   │                                 CPU, memory and worker RSS sampled
 │   └── ws-load/                      the WebSocket load generator (Rust), built by load-stats.sh
@@ -208,11 +208,12 @@ ext/bench/
 │                                     and what crossing into PHP adds (l1; l2 with a fiber per
 │                                     request, l2f pushing from the fiber's stack), in CPU µs per
 │                                     request; runs load-stats.sh with --ladder
-└── loadclient.py                     a second load client, to check wrk's numbers
+├── loadclient.py                     a second load client, to check wrk's numbers
+└── (Rust micro-bench)                make ext-bench-push: per-stage push cost inside ext/
 
 profiling (docker-compose.profiling.yml)
 ├── make profile-build / profile-up / profile-down   the image with perf and excimer
-├── make profile-perf c=<script>      perf on the C stack, a folded stack file
+├── make profile-perf c=<script>      perf on the C stack (records /tmp/sconcur-perf.data and prints top 60 report)
 ├── make profile-php c=<script>       excimer on the PHP stack
 ├── make profile-perf-check           whether the host lets perf sample
 └── make profile-verify               the image is unstripped and carries both profilers

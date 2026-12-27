@@ -31,9 +31,11 @@ echo $result->affectedRows;
 
 - Placeholders are numbered `$1, $2, …`, not `?`. Bindings stay a positional list.
 - The DSN is a URL: `postgres://user:pass@host:port/dbname?sslmode=...`. The
-  keyword/value form (`host=… port=… dbname=…`) is refused. `sslmode` takes
-  effect; a parameter the driver does not know is ignored silently, including
-  `connect_timeout` — the deadline on an operation is `timeoutMs`.
+  keyword/value form (`host=… port=… dbname=…`) is refused. `sslmode` and
+  `sslrootcert` take effect (TLS verification uses bundled Mozilla roots,
+  `webpki-roots`, so private or self-signed CAs need `sslrootcert`); a parameter
+  the driver does not know is ignored silently, including `connect_timeout` — the
+  deadline on an operation is `timeoutMs`.
 - No last-insert-id: `exec()->lastInsertId` is always `0`. Use
   `INSERT … RETURNING id` and read it as a result row:
   ```php

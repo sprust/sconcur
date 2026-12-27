@@ -18,7 +18,9 @@ request with a valid upgrade is accepted by
 [`fastwebsockets`](https://github.com/denoland/fastwebsockets) and becomes a
 bidirectional message stream. A request without an upgrade gets `426 Upgrade
 Required`; an upgrade on a path other than `path` gets `404`, one whose `Origin`
-`allowedOrigins` does not list gets `403`, and a malformed upgrade gets `400`.
+`allowedOrigins` does not list gets `403`, a malformed upgrade gets `400`, and a
+request that cannot acquire a `maxConcurrency` slot within `handshakeTimeoutMs`
+gets `503 Service Unavailable` (`Connection: close`) before `101 Switching Protocols`.
 Framing is the WS protocol
 itself (opcode, client masking, ping/pong/close control frames, UTF-8 validation
 of text), not the length-prefix of the socket server, so the WS server has its
@@ -112,10 +114,10 @@ The `WsServer` constructor; the PHP defaults mirror the extension's.
 | `address` | `0.0.0.0:9200` | listener address `host:port`, bound with `SO_REUSEPORT` — see [scaling across cores](http-server.md#scaling-across-cores-so_reuseport) |
 | `handshakeTimeoutMs` | `10000` | max time to read the HTTP upgrade request headers and acquire a concurrency slot (`0` — default `10000` ms) |
 | `idleTimeoutMs` | `0` (off) | idle timeout between inbound frames — data messages and the client's pongs, so a client that answers the keepalive ping stays connected |
-| `writeTimeoutMs` | `30000` | max time to send one message (and one ping) |
+| `writeTimeoutMs` | `30000` | max time to send one message, ping, automatic `Pong`/`Close` control reply, or explicit `Close` frame (`0` — default `30000` ms) |
 | `pingIntervalMs` | `30000` | server keepalive ping cadence (`0` — off) |
-| `maxMessageBytes` | `1048576` (1 MiB) | size limit of a single inbound message; exceeding it closes the connection with code 1009 |
-| `maxConcurrency` | `0` (no limit) | max connections served at once; excess ones wait for a free slot |
+| `maxMessageBytes` | `1048576` (1 MiB) | size limit of a single inbound message (`0` — default `1048576` bytes); exceeding it closes the connection with code 1009 |
+| `maxConcurrency` | `0` (no limit) | max connections served at once; excess ones wait for a slot during the handshake (up to `handshakeTimeoutMs`) and get `503 Service Unavailable` (`Connection: close`) on timeout |
 | `handlerTimeoutMs` | `0` (no limit) | how long one connection handler may run before it is unwound where it stands — see [coroutine timeout](coroutine-timeout.md) |
 | `maxConnections` | `0` (no limit) | stop the server after N served connections (a leak guard); spread under the master, see [restart policy](worker-master.md#restart-policy-and-maxrequests) |
 | `shutdownTimeoutMs` | `10000` | accepted and not applied: finishing the connections already accepted is bounded by the grace period below, not by a clock of its own |
@@ -130,15 +132,19 @@ The `WsServer` constructor; the PHP defaults mirror the extension's.
 | `preemptionQuantumMs` | `0` | automatic-preemption quantum (`0` — off); read [process-wide state](coroutine-switching.md#process-wide-state) before turning it on |
 
 `allowedOrigins`/`subprotocols` are arrays, and `fromArgs()` takes only scalar
-parameters from argv: a `--allowedOrigins=…` flag is rejected as unknown. Set them in
-the constructor.
+parameters from argv (plus an optional `?Closure $onError = null` argument): a
+`--allowedOrigins=…` flag is rejected as unknown. Set them in the constructor.
 
 ## Concurrency, keepalive and errors
 
 Concurrency is between connections: each lives in its own coroutine.
 `maxConcurrency` limits how many are served at once (a slot is held for the whole
-lifetime of a connection); excess connections complete the handshake and then wait
-for a free slot before they are read or served. The same CPU-bound
+lifetime of a connection); excess connections wait for a free slot before the
+`101 Switching Protocols` upgrade completes, bounded by `handshakeTimeoutMs`, and
+receive `503 Service Unavailable` (`Connection: close`) if the wait expires.
+Independently of `maxConcurrency`, the extension caps concurrent accepted TCP
+connections at `4096` when `maxConcurrency === 0`, or
+`clamp(maxConcurrency * 2, 256, 8192)`. The same CPU-bound
 caveat as everywhere applies: a native blocking call freezes the single PHP thread,
 and so does a CPU loop in PHP code, unless preemption is on — then it is preempted
 every [quantum](coroutine-switching.md).
@@ -154,8 +160,10 @@ connection with code 1009, and on the handler side `read()` returns `null`.
 
 If the handler throws, the exception is caught, the connection is closed, and the
 `onError: Closure(Throwable, Connection): void` hook can observe it and send a
-final message before the close. In ordinary code `write` throws
-`WsServerConnectionClosedException` once the client has disconnected.
+final message before the close. `FlowStoppedException` (handler timeout or
+shutdown unwind) bypasses `onError` and propagates so the coroutine unwinds
+cleanly. In ordinary code `write` throws `WsServerConnectionClosedException` once
+the client has disconnected.
 
 ## Graceful shutdown and SO_REUSEPORT
 

@@ -61,7 +61,10 @@ core back per entry. The reading rules:
 - the tree may nest 256 levels deep; past that the push fails rather than
   overflow a stack;
 - a property table built by user code (a lazy object's initializer) that throws
-  fails the push; the exception propagates as it would from any call.
+  fails the push; the exception propagates as it would from any call. To keep
+  walking safe if an initializer mutates state, `sconcur_object_iterate` pre-reads
+  class metadata and duplicates the property table (`zend_array_dup`) before
+  iterating.
 
 A feature declares its parameters as a `#[derive(Deserialize)]` struct and fills it
 with `message.payload.decode::<T>()`. The serde side is `ext/src/dto/value_de.rs`,
@@ -98,9 +101,10 @@ value builder (`sconcur_value_*`, `sconcur_array_*`, `sconcur_object_*` in
   empty key included, stays a string key;
 - an `Object` becomes an instance of the named class, created without its
   constructor, each named property written into its declared slot. The class is
-  looked up through the autoloader once per request and cached; a class that is
-  not loadable, or a property the class does not declare, fails the wait with an
-  `Error` naming it;
+  looked up through the autoloader once per request and kept in a 16-entry
+  per-request cache cleared on `RSHUTDOWN`; a class that is not loadable, or a
+  property that is undeclared, static, or a PHP 8.4 virtual hooked property, fails
+  the wait with an `Error` naming it;
 - a `Str` is one `zend_string`, whatever the bytes.
 
 A container's slots are handed out one at a time: a child is written before the

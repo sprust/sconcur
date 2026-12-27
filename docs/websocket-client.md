@@ -36,7 +36,9 @@ A connection belongs to the flow it was opened in — the group of tasks a
 `WaitGroup` owns inside the extension (a server handler has one of its own). When
 that flow ends (`waitResults()` returns, the group is stopped, the handler
 returns), a connection still open is closed, so finish the conversation inside the
-group that called `connect()`.
+group that called `connect()`. Outside a coroutine (synchronous calls),
+`AbstractConnection::__destruct()` releases the connection's flow automatically if
+`close()` was not called.
 
 ## Connection: read / write / close
 
@@ -87,10 +89,10 @@ $replies = $waitGroup->waitResults(); // total time ≈ the slowest connection
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `connectTimeoutMs` | `10000` | connection establishment limit (dial + handshake) |
+| `connectTimeoutMs` | `10000` | connection establishment limit (dial + handshake; `0` falls back to `10000` ms) |
 | `readTimeoutMs` | `0` (off) | idle timeout: no inbound message for this long ends the input, counted on the connection whether or not `read()` is waiting |
-| `writeTimeoutMs` | `30000` | max time to send one message |
-| `maxMessageBytes` | `1048576` (1 MiB) | size limit of a single inbound message; exceeding it ends the input (`read()` → `null`) |
+| `writeTimeoutMs` | `30000` | max time to send one message, automatic `Pong`/`Close` control reply, or explicit `Close` frame (`0` falls back to `30000` ms) |
+| `maxMessageBytes` | `1048576` (1 MiB) | size limit of a single inbound message (`0` uses the `fastwebsockets` default of 64 MiB); exceeding it ends the input (`read()` → `null`) |
 | `subprotocols` | `[]` | WebSocket subprotocols offered in the handshake |
 
 ```php
@@ -112,6 +114,10 @@ $client = new WsClient(new WsClientOptions(
 | Peer closed the connection / idle timeout / `maxMessageBytes` exceeded | not an exception — `read()` returns `null` |
 
 The message of a dial or upgrade failure keeps the extension's `net:` marker.
+`WsClient::connect()` marks its `$url` parameter with `#[SensitiveParameter]` and
+redacts userinfo and query parameters from the URL in the PHP exception prefix.
+`FlowStoppedException` propagates directly from `connect()`, `read()`, `write()`,
+and `close()` without being wrapped.
 
 ## Internals
 

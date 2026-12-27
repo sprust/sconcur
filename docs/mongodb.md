@@ -50,8 +50,8 @@ $collection = $database->selectCollection('users');
 | `Client` parameter | Default | Purpose |
 |---|---|---|
 | `uri` | — | MongoDB connection string |
-| `timeoutMs` | 30000 | deadline for each call, enforced by the extension; exceeding it fails the call with `operation timed out`. `0` also means 30000. A cursor's later batches are pulled by calls of their own and are not under this deadline |
-| `serverSelectionTimeoutMs` | 10000 | how long to wait for an available server (the driver's `server_selection_timeout`), so an unreachable MongoDB fails fast instead of waiting out the driver default of 30 s. `0` also means 10000 |
+| `timeoutMs` | 30000 | deadline for each call (including initial connect) and for each cursor batch, enforced by the extension; exceeding it fails with `operation timed out` or `cursor error: timeout`. `null` (omitted) uses `30000`; `0` disables the deadline |
+| `serverSelectionTimeoutMs` | 10000 | how long to wait for an available server (the driver's `server_selection_timeout`), so an unreachable MongoDB fails fast instead of waiting out the driver default of 30 s. `null` (omitted) uses `10000`; `0` falls back to the driver default (30 s, or the URI's `serverSelectionTimeoutMS`) |
 
 Clients are reused inside the extension by the key
 `uri + serverSelectionTimeoutMs`, so creating a `Client` per request is
@@ -212,8 +212,10 @@ $collection->bulkWrite([
 ```
 
 The third element of `updateOne`/`updateMany`/`replaceOne` is options
-(`['upsert' => bool]`); an unknown operation type throws
-`InvalidMongodbBulkWriteOperationException`.
+(`['upsert' => bool]`); an unknown operation type or a malformed operation entry
+(missing or non-array required arguments) throws
+`InvalidMongodbBulkWriteOperationException`. `bulkWrite` uses the MongoDB 8.0
+`bulkWrite` server command and requires MongoDB 8.0+.
 
 `Database` gives `listCollections()` (a list of collection names),
 `command(['ping' => 1])` (an arbitrary command → result document) and
@@ -284,8 +286,9 @@ driver still wins) is in the [benchmarks](benchmarks.md#mongodb).
 - Client registry (`ext/src/features/mongodb/clients.rs`) — one `mongodb::Client`
   per key `uri + serverSelectionTimeoutMs`, shared by every task that names it.
   The driver's own `Client` is already a pooled handle, so this layer only keeps
-  two tasks from building two topologies for the same URI. A client lives until
-  the extension is released; there is no idle eviction.
+  two tasks from building two topologies for the same URI. The cache holds up to
+  64 distinct keys (evicting an existing entry past the cap); there is no
+  idle-TTL eviction, and all cached clients are dropped when the extension stops.
 - Cursors (`ext/src/features/mongodb/states.rs`) — the extension holds the cursor
   as state and hands out batches on a `next` request; it is closed on exhaustion,
   early exit, or a flow stop.

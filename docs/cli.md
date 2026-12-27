@@ -23,7 +23,7 @@ against), so the downloaded file is guaranteed to pass the check on load. The as
 downloaded; there is no rolling `latest` release, so `.../releases/latest/download/...`
 must not be used.
 
-The only argument is the local destination path:
+Takes the local destination path (plus optional `--skip-checksum` or `--help`/`-h`):
 
 ```sh
 vendor/bin/sconcur-load ./ext             # a directory → <directory>/sconcur.so
@@ -45,8 +45,10 @@ vendor/bin/sconcur-load ./ext/sconcur.so  # or an exact file path
   temporary file into place (pass `--skip-checksum` only for older releases without
   a `.sha256` asset). On error, truncation, or hash mismatch the temporary file is
   removed.
-- GitHub redirects to the CDN are followed automatically; any status other than
-  `200` is an error with no file written.
+- Downloads over HTTPS with explicit TLS peer and hostname verification; GitHub
+  redirects to the CDN are followed automatically, and any status other than `200`
+  is an error with no file written. Permissions of an existing target file are
+  preserved (new files are written with mode `0644`).
 - Return codes: `0` — downloaded, `1` — error (unsupported platform, missing
   argument, missing directory, no permission, bad HTTP status, truncated download,
   checksum mismatch). Errors go to `STDERR`.

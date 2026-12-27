@@ -135,8 +135,8 @@ $response = $client->sendRequest(
 |---|---|---|
 | `requestTimeoutMs` | `30000` | Full request deadline (connect + send + reading the whole body), a hard limit enforced inside the extension. `0` — off (not recommended). |
 | `connectTimeoutMs` | `10000` | Connection establishment limit, TLS handshake included. |
-| `responseHeaderTimeoutMs` | `15000` | Limit waiting for status + headers (applied to buffered requests and `download()`; not applied with `streamRequestBody: true`). |
-| `maxResponseBody` | `0` (unlimited) | Response body cap in bytes (applied to both `sendRequest()` and `download()`). Crossing it fails the read that crosses it: `sendRequest()` throws `NetworkException` if that is the first chunk, a later `read()` throws otherwise. With `0`, watch for OOM. |
+| `responseHeaderTimeoutMs` | `15000` | Limit waiting for status + headers (applied to buffered requests, `download()`, and `streamRequestBody: true` while waiting for headers after upload completes). |
+| `maxResponseBody` | `0` (unlimited) | Response body cap in bytes (applied to both `sendRequest()` and `download()`). Crossing it fails the read that crosses it: `sendRequest()` throws `NetworkException` if that is the first chunk, a later `read()` throws `TaskErrorException`. With `0`, watch for OOM. |
 | `followRedirects` | `true` | Whether to follow 3xx redirects. |
 | `maxRedirects` | `10` | Redirect hop limit. |
 | `chunkSize` | `65536` | Granularity of reading the response body and sending the request body. |
@@ -157,11 +157,15 @@ $client = new HttpClient($factory, new HttpClientOptions(
 ));
 ```
 
+`HttpClientOptions` rejects negative numeric options with
+`InvalidHttpClientOptionException`. Passing `0` for `connectTimeoutMs`,
+`idleConnTimeoutMs`, `maxIdleConnsPerHost` or `chunkSize` falls back to its default.
+
 Connection pool / keep-alive: the extension keeps reusable `reqwest::Client`s, one
 per distinct set of transport options (redirects, `connectTimeoutMs`, `verifyTls`
-and the pool parameters), so keep-alive works between requests within the
-process. Releasing the extension drops the clients and with them the idle
-connections.
+and the pool parameters), capped at 64 cached clients (evicting an entry when full),
+so keep-alive works between requests within the process. Releasing the extension
+drops the clients and with them the idle connections.
 
 ## Downloading to a file
 
@@ -196,7 +200,7 @@ non-2xx leaves it untouched. A non-2xx, transport or file error throws
 `SConcur\Exceptions\HttpClient\DownloadException` (`getStatusCode()` is the status
 for a non-2xx and `null` otherwise; the cause is in `getPrevious()`). A transfer that breaks off removes the partial file only when `download()` newly
 created it (`Create`, or `Replace` when the target did not previously exist); a
-pre-existing target in `Replace` and any target in `Append` are never unlinked.
+pre-existing file or symlink in `Replace` and any target in `Append` are never unlinked.
 `filesizeBytes` does not depend on `Content-Length`. The whole download is bounded by `requestTimeoutMs` (raise it for large files),
 `responseHeaderTimeoutMs`, `maxResponseBody`, and flow cancellation
 (`WaitGroup::stop()`). `streamRequestBody` does not apply (the request body is
@@ -216,6 +220,9 @@ Exceptions are thrown only on a send or connection failure:
 `NetworkException`/`RequestException` carry `getRequest(): RequestInterface`. The
 extension side marks the error class with a prefix (`net: `/`req: `) in the payload, and
 PHP maps it across the whole `getPrevious()` chain to the right class.
+`FlowStoppedException` propagates directly from `sendRequest()`, `download()`, and
+`ResponseBodyStream::__toString()` (never wrapped in a PSR-18/download exception
+and not suppressed by `throwOnToStringError: false`).
 
 ```php
 try {

@@ -141,7 +141,9 @@ Key entities:
 - `FeatureExecutor` — the features' entry point: detects the async context via
   `State::getCurrentFlow()` and suspends the coroutine, handing the deferred
   task to the side that will send it across. On the async path it never crosses
-  the boundary itself.
+  the boundary itself. For cleanup during unwind (`!canAwait()`) or fire-and-forget
+  teardown, `execDetached()` / `execNoResult()` push a detachable command without
+  suspending.
 - `Connection\Extension` — a singleton over the extension's exported C functions
   (`push`, `waitAnyBatch`, `wait`, `next`, `stopFlow`, `destroy`, …).
 - Extension: `Handler → Flows → Flow → Task`, each task on the runtime.
