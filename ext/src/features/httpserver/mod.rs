@@ -142,18 +142,30 @@ async fn handle_serve(task: Task) {
     let _stream_open = requests_tx.clone();
 
     let connections = TaskTracker::new();
+    let force_close = CancellationToken::new();
 
     tokio::spawn(server::accept_loop(
         registries(),
         listener,
         message.flow_key.clone(),
         requests_tx,
+        server::ServerTimeouts {
+            read_header: (payload.read_header_timeout_ms > 0)
+                .then(|| std::time::Duration::from_millis(payload.read_header_timeout_ms as u64)),
+            read: (payload.read_timeout_ms > 0)
+                .then(|| std::time::Duration::from_millis(payload.read_timeout_ms as u64)),
+            write: (payload.write_timeout_ms > 0)
+                .then(|| std::time::Duration::from_millis(payload.write_timeout_ms as u64)),
+            idle: (payload.idle_timeout_ms > 0)
+                .then(|| std::time::Duration::from_millis(payload.idle_timeout_ms as u64)),
+        },
         payload.handler_timeout_ms,
         payload.max_request_body,
         payload.max_concurrency,
         request_stats,
         task.context().clone(),
         stop_accepting.clone(),
+        force_close.clone(),
         connections.clone(),
     ));
 
@@ -167,7 +179,10 @@ async fn handle_serve(task: Task) {
 
         match shutdown_timeout {
             Some(timeout) => {
-                let _ = tokio::time::timeout(timeout, connections.wait()).await;
+                if tokio::time::timeout(timeout, connections.wait()).await.is_err() {
+                    // Grace period expired: terminate remaining connection tasks instead of leaking them.
+                    force_close.cancel();
+                }
             }
             None => connections.wait().await,
         }
@@ -183,9 +198,11 @@ async fn handle_serve(task: Task) {
             biased;
 
             // The flow was stopped: nobody is waiting for this stream any more,
-            // so there is no final result to publish — just release the
-            // listener registration and end the task.
+            // so cancel accepting and active connections immediately, release
+            // the listener registration, and end the task.
             _ = task.context().cancelled() => {
+                stop_accepting.cancel();
+                force_close.cancel();
                 registries().server_states.lock().unwrap().remove(&message.flow_key);
 
                 return;

@@ -10,8 +10,9 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use SConcur\Connection\Extension;
-use SConcur\Exceptions\HttpServer\InvalidHandlerResponseException;
 use SConcur\Exceptions\FlowStoppedException;
+use SConcur\Exceptions\HttpServer\InvalidHandlerResponseException;
+use SConcur\Exceptions\HttpServer\InvalidRequestException;
 use SConcur\Exceptions\HttpServer\RequestBodyTooLargeException;
 use SConcur\Features\FeatureExecutor;
 use SConcur\Features\HttpServer\Dto\LazyHeadersRequest;
@@ -261,10 +262,29 @@ readonly class HttpServer
         ResponseFactoryInterface $responseFactory,
         array $data,
     ): void {
-        [$requestId, $request] = self::decodeRequest(
-            serverRequestFactory: $serverRequestFactory,
-            data: $data,
-        );
+        try {
+            [$requestId, $request] = self::decodeRequest(
+                serverRequestFactory: $serverRequestFactory,
+                data: $data,
+            );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
+        } catch (Throwable) {
+            $requestId = (string) ($data['rid'] ?? '');
+
+            if ($requestId !== '') {
+                FeatureExecutor::execNoResult(
+                    payload: RespondPayload::full(
+                        requestId: $requestId,
+                        status: 400,
+                        headers: ['Content-Type' => ['text/plain; charset=utf-8']],
+                        body: 'Bad Request',
+                    ),
+                );
+            }
+
+            return;
+        }
 
         $response = self::resolveResponse(
             handler: $handler,
@@ -345,9 +365,15 @@ readonly class HttpServer
             self::notifyOnError($onError, $exception, $request);
         } finally {
             try {
-                FeatureExecutor::exec(
-                    payload: RespondPayload::end($requestId),
-                );
+                if (FeatureExecutor::canAwait()) {
+                    FeatureExecutor::exec(
+                        payload: RespondPayload::end($requestId),
+                    );
+                } else {
+                    FeatureExecutor::execNoResult(
+                        payload: RespondPayload::end($requestId),
+                    );
+                }
             } catch (Throwable) {
                 // Best-effort stream teardown: if the connection is already gone
                 // (aborted/timed out) the end write fails — nothing left to do, and
@@ -378,7 +404,18 @@ readonly class HttpServer
         $proto      = (string) ($data['pr'] ?? '');
         $remoteAddr = (string) ($data['ra'] ?? '');
 
-        $uri = 'http://' . ($host !== '' ? $host : 'localhost') . ($path !== '' ? $path : '/');
+        if ($host !== '' && preg_match('/[\x00-\x20\x7f@\/?#\\\\]/', $host) === 1) {
+            throw new InvalidRequestException(sprintf('Invalid Host header: %s', $host));
+        }
+
+        $asteriskTarget = $path === '*';
+        $uriPath        = ($path === '' || $asteriskTarget) ? '/' : $path;
+
+        if ($uriPath[0] !== '/') {
+            $uriPath = '/' . $uriPath;
+        }
+
+        $uri = 'http://' . ($host !== '' ? $host : 'localhost') . $uriPath;
 
         if ($query !== '') {
             $uri .= '?' . $query;
@@ -396,6 +433,10 @@ readonly class HttpServer
                 remoteAddr: $remoteAddr,
             ),
         );
+
+        if ($asteriskTarget) {
+            $request = $request->withRequestTarget('*');
+        }
 
         $protocolVersion = str_starts_with($proto, 'HTTP/') ? substr($proto, 5) : $proto;
 

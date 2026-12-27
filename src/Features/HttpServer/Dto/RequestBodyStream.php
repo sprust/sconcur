@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Features\HttpServer\Dto;
 
 use Psr\Http\Message\StreamInterface;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\HttpServer\RequestBodyStreamException;
 use Throwable;
 
@@ -190,6 +191,8 @@ class RequestBodyStream implements StreamInterface
     {
         try {
             return $this->getContents();
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             trigger_error(
                 sprintf('%s::__toString failed: %s', self::class, $exception->getMessage()),

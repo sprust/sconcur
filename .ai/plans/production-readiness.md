@@ -23,13 +23,13 @@
 
 ## Блок 3 — Укрепление HTTP-сервера (Rust + PHP)
 
-- [ ] `ext/src/features/httpserver/server.rs`: читать тело запроса через `http_body_util::Limited` с жёстким лимитом `max_request_body` (защита от OOM на `Transfer-Encoding: chunked`), при ошибке чтения тела возвращать `400`/`408` вместо пустого `Vec::new()`.
-- [ ] `ext/src/features/httpserver/server.rs`, `payloads.rs`: применить все 4 таймаута `ServePayload` (`read_header_timeout_ms`, `read_timeout_ms`, `write_timeout_ms`, `idle_timeout_ms`), ограничить чтение тела таймаутом и не блокировать слоты безлимитным чтением.
-- [ ] `ext/src/features/httpserver/mod.rs`, `server.rs`: прокинуть `flow_ctx.cancelled()` в `serve_connection()`, отменять `stop_accepting` при отмене flow и принудительно прерывать оставшиеся задачи по истечении `shutdown_timeout_ms`.
-- [ ] `src/Features/HttpServer/HttpServer.php`: обернуть `decodeRequest()` в `try/catch` (отвечать `400 Bad Request` вместо зависания до `504` на битом `Host`/URI), валидировать `Host`, проверять `FeatureExecutor::canAwait()` в `stream()` `finally`.
-- [ ] `src/Features/HttpServer/Dto/LazyHeadersRequest.php`: материализовать `$pendingHeaders` перед `withUri()`, чтобы не перезатирать обновлённый `Host`.
-- [ ] `src/Features/HttpServer/Dto/RequestBodyStream.php`: не глотать `FlowStoppedException` / `CoroutineTimeoutException` в `__toString()`.
-- [ ] Добавить Rust-тесты и PHPUnit-тесты (chunked oversize `413`, битый `Host` → `400`, таймауты чтения, `LazyHeadersRequest::withUri()`).
+- [x] `ext/src/features/httpserver/server.rs`: читать тело запроса через `http_body_util::Limited` с жёстким лимитом `max_request_body` (защита от OOM на `Transfer-Encoding: chunked`), при ошибке чтения тела возвращать `400`/`408` вместо пустого `Vec::new()`.
+- [x] `ext/src/features/httpserver/server.rs`, `payloads.rs`: применить все 4 таймаута `ServePayload` (`read_header_timeout_ms`, `read_timeout_ms`, `write_timeout_ms`, `idle_timeout_ms`), ограничить чтение тела таймаутом и не блокировать слоты безлимитным чтением.
+- [x] `ext/src/features/httpserver/mod.rs`, `server.rs`: прокинуть `flow_ctx.cancelled()` в `serve_connection()`, отменять `stop_accepting` при отмене flow и принудительно прерывать оставшиеся задачи по истечении `shutdown_timeout_ms`.
+- [x] `src/Features/HttpServer/HttpServer.php`: обернуть `decodeRequest()` в `try/catch` (отвечать `400 Bad Request` вместо зависания до `504` на битом `Host`/URI), валидировать `Host`, проверять `FeatureExecutor::canAwait()` в `stream()` `finally`.
+- [x] `src/Features/HttpServer/Dto/LazyHeadersRequest.php`: материализовать `$pendingHeaders` перед `withUri()`, чтобы не перезатирать обновлённый `Host`.
+- [x] `src/Features/HttpServer/Dto/RequestBodyStream.php`: не глотать `FlowStoppedException` / `CoroutineTimeoutException` в `__toString()`.
+- [x] Добавить Rust-тесты и PHPUnit-тесты (chunked oversize `413`, битый `Host` → `400`, таймауты чтения, `LazyHeadersRequest::withUri()`).
 
 ## Блок 4 — SQL (MySQL и PostgreSQL): TLS, `pg_simple`, DSN и транзакции
 

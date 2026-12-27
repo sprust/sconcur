@@ -130,6 +130,17 @@ class LazyHeadersRequestTest extends BaseTestCase
         self::assertSame(['page' => '3'], $plain->getQueryParams());
     }
 
+    public function testWithUriUpdatesHostInsteadOfClobberingWithPendingHost(): void
+    {
+        $factory = new Psr17Factory();
+        $request = $this->lazy(['Host' => ['old.example.test'], 'X-Trace' => ['abc']]);
+
+        $updated = $request->withUri($factory->createUri('http://new.example.test/orders'));
+
+        self::assertSame('new.example.test', $updated->getHeaderLine('Host'));
+        self::assertSame('abc', $updated->getHeaderLine('X-Trace'));
+    }
+
     /**
      * @param array<string, array<int, string>> $headers
      */

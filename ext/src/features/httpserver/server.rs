@@ -2,16 +2,21 @@
 //! the per-request hand-off to PHP and the write command that answers it.
 
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, StreamBody};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody};
 use hyper::body::Bytes;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -172,17 +177,135 @@ pub struct ServerState {
 /// is plenty, and bounds what an idle connection can hold the stop up by.
 const STOP_GRACE: Duration = Duration::from_secs(1);
 
+/// Network-level timeouts applied per HTTP connection. `None` disables the
+/// corresponding timeout (0 from PHP).
+#[derive(Clone, Copy, Default)]
+pub struct ServerTimeouts {
+    pub read_header: Option<Duration>,
+    pub read: Option<Duration>,
+    pub write: Option<Duration>,
+    pub idle: Option<Duration>,
+}
+
+/// Wraps an async socket to enforce a per-write stall timeout without touching
+/// reads (header and body reads have their own deadlines).
+struct WriteTimeoutStream<S> {
+    inner: S,
+    write_timeout: Option<Duration>,
+    write_sleep: Option<Pin<Box<Sleep>>>,
+}
+
+impl<S> WriteTimeoutStream<S> {
+    fn new(inner: S, write_timeout: Option<Duration>) -> Self {
+        Self {
+            inner,
+            write_timeout,
+            write_sleep: None,
+        }
+    }
+
+    fn poll_write_deadline(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let Some(timeout) = self.write_timeout else {
+            return Poll::Pending;
+        };
+
+        let sleep = self
+            .write_sleep
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+
+        match sleep.as_mut().poll(cx) {
+            Poll::Ready(()) => {
+                self.write_sleep = None;
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "http write timeout",
+                )))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WriteTimeoutStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WriteTimeoutStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match Pin::new(&mut self.inner).poll_write(cx, buf) {
+            Poll::Ready(result) => {
+                self.write_sleep = None;
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match Pin::new(&mut self.inner).poll_flush(cx) {
+            Poll::Ready(result) => {
+                self.write_sleep = None;
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match Pin::new(&mut self.inner).poll_shutdown(cx) {
+            Poll::Ready(result) => {
+                self.write_sleep = None;
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.poll_write_deadline(cx) {
+                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+                _ => Poll::Pending,
+            },
+        }
+    }
+}
+
+struct ActiveRequestGuard {
+    active: Arc<AtomicUsize>,
+    notify: Arc<Notify>,
+}
+
+impl Drop for ActiveRequestGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        self.notify.notify_one();
+    }
+}
+
 /// What one connection needs from the server it belongs to, shared by all of them.
 #[derive(Clone)]
 struct ConnectionContext {
     registries: &'static Registries,
     flow_key: String,
     requests: mpsc::Sender<RequestEvent>,
+    timeouts: ServerTimeouts,
     handler_timeout: Duration,
     max_request_body: i64,
     slots: Option<Arc<tokio::sync::Semaphore>>,
     stats: Option<Arc<RequestStats>>,
     stopping: CancellationToken,
+    force_close: CancellationToken,
 }
 
 /// Runs the accept loop until the flow is cancelled or accepting is stopped.
@@ -200,18 +323,21 @@ pub async fn accept_loop(
     mut listener: Listener,
     flow_key: String,
     requests: mpsc::Sender<RequestEvent>,
+    timeouts: ServerTimeouts,
     handler_timeout_ms: i64,
     max_request_body: i64,
     max_concurrency: i64,
     stats: Option<Arc<RequestStats>>,
     flow_ctx: CancellationToken,
     stop_accepting: CancellationToken,
+    force_close: CancellationToken,
     connections: TaskTracker,
 ) {
     let context = ConnectionContext {
         registries,
         flow_key,
         requests,
+        timeouts,
         handler_timeout: if handler_timeout_ms > 0 {
             Duration::from_millis(handler_timeout_ms as u64)
         } else {
@@ -219,10 +345,12 @@ pub async fn accept_loop(
         },
         max_request_body,
         // Caps requests in flight, which bounds buffered bodies as much as it bounds
-        // work: the permit is taken before the body is read.
+        // work: the permit is taken before the body is read, and read_timeout bounds
+        // how long a slow body can hold a slot.
         slots: (max_concurrency > 0).then(|| Arc::new(tokio::sync::Semaphore::new(max_concurrency as usize))),
         stats,
         stopping: stop_accepting.clone(),
+        force_close,
     };
 
     loop {
@@ -263,11 +391,29 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
     let _ = stream.set_nodelay(true);
 
     let stopping = context.stopping.clone();
+    let force_close = context.force_close.clone();
+    let timeouts = context.timeouts;
+    let active_requests = Arc::new(AtomicUsize::new(0));
+    let seen_request = Arc::new(AtomicBool::new(false));
+    let activity_notify = Arc::new(Notify::new());
+
+    let svc_active = Arc::clone(&active_requests);
+    let svc_seen = Arc::clone(&seen_request);
+    let svc_notify = Arc::clone(&activity_notify);
 
     let service = service_fn(move |request: Request<hyper::body::Incoming>| {
         let context = context.clone();
+        let active = Arc::clone(&svc_active);
+        let seen = Arc::clone(&svc_seen);
+        let notify = Arc::clone(&svc_notify);
 
         async move {
+            seen.store(true, Ordering::Release);
+            active.fetch_add(1, Ordering::AcqRel);
+            notify.notify_one();
+
+            let _active_guard = ActiveRequestGuard { active, notify };
+
             let _permit = match &context.slots {
                 Some(slots) => slots.clone().acquire_owned().await.ok(),
                 None => None,
@@ -279,6 +425,7 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
                 context.flow_key,
                 context.requests,
                 remote_addr,
+                context.timeouts.read,
                 context.handler_timeout,
                 context.max_request_body,
                 context.stats,
@@ -296,12 +443,64 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
         }
     });
 
-    let connection = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder.timer(TokioTimer::new());
+
+    if let Some(read_header) = timeouts.read_header {
+        builder.header_read_timeout(read_header);
+    }
+
+    let io = TokioIo::new(WriteTimeoutStream::new(stream, timeouts.write));
+    let connection = builder.serve_connection(io, service);
 
     tokio::pin!(connection);
 
+    let idle_expired = async {
+        loop {
+            if active_requests.load(Ordering::Acquire) > 0 {
+                activity_notify.notified().await;
+                continue;
+            }
+
+            // Before the first request arrives, bound a silent connection by
+            // read_header (or idle if read_header is disabled); between keep-alive
+            // requests, bound by idle.
+            let wait = if !seen_request.load(Ordering::Acquire) {
+                timeouts.read_header.or(timeouts.idle)
+            } else {
+                timeouts.idle
+            };
+
+            let Some(duration) = wait else {
+                activity_notify.notified().await;
+                continue;
+            };
+
+            tokio::select! {
+                _ = tokio::time::sleep(duration) => {
+                    if active_requests.load(Ordering::Acquire) == 0 {
+                        break;
+                    }
+                }
+                _ = activity_notify.notified() => {}
+            }
+        }
+    };
+
+    tokio::pin!(idle_expired);
+
     tokio::select! {
         _ = connection.as_mut() => return,
+        _ = force_close.cancelled() => return,
+        _ = &mut idle_expired => {
+            connection.as_mut().graceful_shutdown();
+            let _ = tokio::select! {
+                _ = connection.as_mut() => {},
+                _ = force_close.cancelled() => {},
+                _ = tokio::time::sleep(STOP_GRACE) => {},
+            };
+            return;
+        }
         _ = stopping.cancelled() => {}
     }
 
@@ -309,12 +508,16 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
     // ends after it.
     tokio::select! {
         _ = connection.as_mut() => return,
+        _ = force_close.cancelled() => return,
         _ = tokio::time::sleep(STOP_GRACE) => {}
     }
 
     connection.as_mut().graceful_shutdown();
 
-    let _ = connection.await;
+    let _ = tokio::select! {
+        _ = connection.as_mut() => {},
+        _ = force_close.cancelled() => {},
+    };
 }
 
 /// A response body is either one buffer or a stream of chunks, so it is boxed.
@@ -381,12 +584,14 @@ fn access_line(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_request(
     registries: &'static Registries,
     request: Request<hyper::body::Incoming>,
     flow_key: String,
     requests: mpsc::Sender<RequestEvent>,
     remote_addr: std::net::SocketAddr,
+    read_timeout: Option<Duration>,
     handler_timeout: Duration,
     max_request_body: i64,
     stats: Option<Arc<RequestStats>>,
@@ -442,17 +647,49 @@ async fn serve_request(
         .and_then(|value| value.parse::<i64>().ok());
 
     if max_request_body > 0 && declared.is_some_and(|length| length > max_request_body) {
-        return oversize_response(started_at, started, &method, &path);
+        return error_close_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Payload Too Large",
+            started_at,
+            started,
+            &method,
+            &path,
+        );
     }
 
-    let body = match request.into_body().collect().await {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        Err(_) => Vec::new(),
+    let body = match collect_body(request.into_body(), max_request_body, read_timeout).await {
+        Ok(bytes) => bytes,
+        Err(BodyReadError::TooLarge) => {
+            return error_close_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+                started_at,
+                started,
+                &method,
+                &path,
+            );
+        }
+        Err(BodyReadError::TimedOut) => {
+            return error_close_response(
+                StatusCode::REQUEST_TIMEOUT,
+                "Request Timeout",
+                started_at,
+                started,
+                &method,
+                &path,
+            );
+        }
+        Err(BodyReadError::ReadFailed) => {
+            return error_close_response(
+                StatusCode::BAD_REQUEST,
+                "Bad Request",
+                started_at,
+                started,
+                &method,
+                &path,
+            );
+        }
     };
-
-    if max_request_body > 0 && body.len() as i64 > max_request_body {
-        return oversize_response(started_at, started, &method, &path);
-    }
 
     // Capacity one: a write hands over and waits for the next, which is the
     // backpressure a streaming handler needs — it must not run ahead of the
@@ -609,14 +846,68 @@ fn build_response(command: WriteCommand) -> Response<ResponseBody> {
         .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))
 }
 
-/// The 413 a body over the limit gets, logged like any other answer.
-fn oversize_response(
+#[derive(Debug, PartialEq, Eq)]
+enum BodyReadError {
+    TooLarge,
+    TimedOut,
+    ReadFailed,
+}
+
+async fn collect_body<B>(
+    body: B,
+    max_request_body: i64,
+    read_timeout: Option<Duration>,
+) -> Result<Vec<u8>, BodyReadError>
+where
+    B: hyper::body::Body + Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let read_future = async {
+        if max_request_body > 0 {
+            let limited = Limited::new(body, max_request_body as usize);
+
+            match limited.collect().await {
+                Ok(collected) => Ok(collected.to_bytes().to_vec()),
+                Err(error) => {
+                    if error.downcast_ref::<LengthLimitError>().is_some() {
+                        Err(BodyReadError::TooLarge)
+                    } else {
+                        Err(BodyReadError::ReadFailed)
+                    }
+                }
+            }
+        } else {
+            match body.collect().await {
+                Ok(collected) => Ok(collected.to_bytes().to_vec()),
+                Err(_) => Err(BodyReadError::ReadFailed),
+            }
+        }
+    };
+
+    match read_timeout {
+        Some(timeout) => match tokio::time::timeout(timeout, read_future).await {
+            Ok(result) => result,
+            Err(_) => Err(BodyReadError::TimedOut),
+        },
+        None => read_future.await,
+    }
+}
+
+/// Logs and returns an error response with `Connection: close`, used when a
+/// request body exceeds the limit, times out, or fails to decode.
+fn error_close_response(
+    status: StatusCode,
+    message: &'static str,
     started_at: std::time::SystemTime,
     started: std::time::Instant,
     method: &str,
     path: &str,
 ) -> Response<ResponseBody> {
-    let response = text_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large");
+    let mut response = text_response(status, message);
+
+    response
+        .headers_mut()
+        .insert(hyper::header::CONNECTION, hyper::header::HeaderValue::from_static("close"));
 
     crate::logger::access(access_line(
         started_at,
@@ -641,4 +932,61 @@ fn text_response(status: StatusCode, body: &'static str) -> Response<ResponseBod
 
 pub const fn request_queue_size() -> usize {
     REQUEST_QUEUE_SIZE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn collect_body_rejects_oversize_stream_without_buffering_past_limit() {
+        let chunks: Vec<Result<hyper::body::Frame<Bytes>, io::Error>> = vec![
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"12345"))),
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"67890"))),
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"overflow"))),
+        ];
+        let body = StreamBody::new(futures_util::stream::iter(chunks));
+
+        let result = collect_body(body, 10, Some(Duration::from_secs(1))).await;
+
+        assert_eq!(result, Err(BodyReadError::TooLarge));
+    }
+
+    #[tokio::test]
+    async fn collect_body_returns_read_failed_instead_of_empty_bytes() {
+        let chunks: Vec<Result<hyper::body::Frame<Bytes>, io::Error>> = vec![
+            Ok(hyper::body::Frame::data(Bytes::from_static(b"part"))),
+            Err(io::Error::new(io::ErrorKind::UnexpectedEof, "client reset")),
+        ];
+        let body = StreamBody::new(futures_util::stream::iter(chunks));
+
+        let result = collect_body(body, 1024, Some(Duration::from_secs(1))).await;
+
+        assert_eq!(result, Err(BodyReadError::ReadFailed));
+    }
+
+    #[tokio::test]
+    async fn collect_body_enforces_read_timeout() {
+        let stream = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Some((Ok::<_, io::Error>(hyper::body::Frame::data(Bytes::from_static(b"late"))), ()))
+        });
+        let body = StreamBody::new(stream);
+
+        let result = collect_body(body, 1024, Some(Duration::from_millis(30))).await;
+
+        assert_eq!(result, Err(BodyReadError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn write_timeout_stream_fails_when_peer_stalls() {
+        let (client, _server) = tokio::io::duplex(16);
+        let mut stream = WriteTimeoutStream::new(client, Some(Duration::from_millis(30)));
+        let big = vec![b'x'; 1024];
+
+        let err = stream.write_all(&big).await.expect_err("expected write timeout");
+
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
 }
