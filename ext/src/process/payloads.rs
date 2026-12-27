@@ -17,6 +17,9 @@ pub struct ForkParams {
     /// Whether a third pipe is opened, for the child's liveness mark.
     #[serde(rename = "hb", default)]
     pub heartbeat: bool,
+    /// A dedicated binary result pipe, writable in the child and readable in the parent.
+    #[serde(rename = "rs", default)]
+    pub result: bool,
 }
 
 /// PHP: ProcessCommandEnum::Exit.

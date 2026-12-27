@@ -342,5 +342,11 @@ mod tests {
         assert_eq!(params.keep, vec![5, 9]);
         assert!(params.capture_output);
         assert!(!params.heartbeat);
+        assert!(!params.result);
+
+        let payload: Value = Map::new().set("rs", true).into();
+        let params: payloads::ForkParams = decode(&payload).ok().unwrap();
+
+        assert!(params.result);
     }
 }

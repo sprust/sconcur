@@ -8,6 +8,7 @@ use SConcur\Connection\Extension;
 use SConcur\Exceptions\Process\ProcessException;
 use SConcur\Process\Dto\ForkResult;
 use SConcur\Process\Dto\ProcessExit;
+use Throwable;
 
 /**
  * What a worker master asks of the operating system — fork a worker, reap it, signal it,
@@ -40,25 +41,44 @@ class ProcessControl
      *                                   reads; otherwise the child writes where the parent does
      * @param bool      $heartbeat       a third pipe, for the child's marks: the parent reads
      *                                   it, the child writes it through markHeartbeat()
+     * @param bool      $result          a separate result pipe, writable in the child, readable in the parent
      */
     public static function fork(
         array $keepDescriptors = [],
         bool $captureOutput = true,
         bool $heartbeat = false,
+        bool $result = false,
     ): ForkResult {
-        /** @var array{pid: int, out?: int, err?: int, hb?: int} $answer */
+        /** @var array{pid: int, out?: int, err?: int, hb?: int, res?: int} $answer */
         $answer = Extension::get()->process(
             command: ProcessCommandEnum::Fork,
             payload: [
                 'kp' => $keepDescriptors,
                 'io' => $captureOutput,
                 'hb' => $heartbeat,
+                'rs' => $result,
             ],
         );
 
         // The child's end of the heartbeat stays with the extension, which writes the marks.
         if ($answer['pid'] === 0) {
-            return new ForkResult(pid: 0);
+            try {
+                $streams = self::adopt(
+                    descriptors: array_filter(
+                        ['res' => $answer['res'] ?? -1],
+                        static fn(int $descriptor): bool => $descriptor >= 0,
+                    ),
+                    writable: true,
+                );
+            } catch (Throwable) {
+                // A stream error handler must not unwind the parent's frames in the child.
+                self::exit(255);
+            }
+
+            return new ForkResult(
+                pid: 0,
+                result: $streams['res'] ?? null,
+            );
         }
 
         $descriptors = array_filter(
@@ -66,12 +86,15 @@ class ProcessControl
                 'out' => $answer['out'] ?? -1,
                 'err' => $answer['err'] ?? -1,
                 'hb'  => $answer['hb'] ?? -1,
+                'res' => $answer['res'] ?? -1,
             ],
             static fn(int $descriptor): bool => $descriptor >= 0,
         );
 
         try {
-            $streams = self::adopt($descriptors);
+            $streams = self::adopt(
+                descriptors: $descriptors,
+            );
         } catch (ProcessException $exception) {
             self::abandon($answer['pid']);
 
@@ -83,6 +106,7 @@ class ProcessControl
             stdout: $streams['out'] ?? null,
             stderr: $streams['err'] ?? null,
             heartbeat: $streams['hb'] ?? null,
+            result: $streams['res'] ?? null,
         );
     }
 
@@ -302,14 +326,14 @@ class ProcessControl
      *
      * @return array<string, resource>
      */
-    protected static function adopt(array $descriptors): array
+    protected static function adopt(array $descriptors, bool $writable = false): array
     {
         if ($descriptors === []) {
             return [];
         }
 
         $streams = array_map(
-            static fn(int $descriptor): mixed => @fopen('php://fd/' . $descriptor, 'r'),
+            static fn(int $descriptor): mixed => @fopen('php://fd/' . $descriptor, $writable ? 'w' : 'r'),
             $descriptors,
         );
 

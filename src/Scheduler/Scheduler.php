@@ -256,6 +256,12 @@ class Scheduler
         static::$readyMarked     = false;
     }
 
+    /** @internal ForkGroup must not inherit runnable or parked parent coroutines. */
+    public static function hasLiveCoroutines(): bool
+    {
+        return static::$instance !== null && static::$instance->coroutines !== [];
+    }
+
     public static function get(): Scheduler
     {
         if (static::$instance === null) {

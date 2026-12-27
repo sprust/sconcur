@@ -1,0 +1,15 @@
+[package]
+name = "sconcur-thread-probe-native"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+
+[lib]
+crate-type = ["staticlib"]
+path = "lib.rs"
+
+[profile.release]
+panic = "unwind"

@@ -35,6 +35,23 @@ call. The DB scripts work against a seeded dataset of 100 000 rows
 
 ## The tree
 
+`make bench-php-threads` builds an isolated PHP 8.4.15 ZTS image and an experimental
+Rust/C module from `ext/bench/php-threads/` (`native/`, `probe.c`, `Dockerfile`,
+`run.php`, `worker.php`). It compares two PHP interpreter threads with sequential
+execution and fork, checks local Fiber thread affinity, binary string transfer,
+worker failures and repeated request teardown. A shared Tokio worker delivers
+timers through explicitly owned context queues, including colliding local task ids
+and one context exiting with a pending timer. `make bench-php-threads-build`
+only builds it; `make bench-php-threads-native-test` runs its native routing tests.
+Results are saved to `.bench-runs/php-threads/`; CPU quota is
+`THREAD_PROBE_CPUS` (2 by default). It does not load the production extension or
+provide its Scheduler/I/O integration. The entry point waits synchronously, and
+each batch starts fresh interpreter contexts rather than reusing a warm pool.
+
+Each run includes 1000 two-worker teardown batches by default; override this with
+`THREAD_PROBE_SOAK_ROUNDS` (1–10000). Descriptor counts and process RSS/PSS snapshots
+are recorded; this short run does not establish a long-term leak verdict.
+
 ```
 tests/benchmarks/
 ├── lib/                              shared harness, not run on its own
@@ -47,6 +64,9 @@ tests/benchmarks/
 │   └── excimer-profile.php           the PHP-stack sampler behind `make profile-php`
 │
 ├── runtime/                          the scheduler and the PHP↔extension boundary, no backend
+│   ├── fork-group.php                make bench-fork-group c="<iterations-per-task>"
+│   │                                 sequential PHP vs fork-per-task with 1 and 2 slots;
+│   │                                 8 CPU tasks, 3 rounds, medians and child/FD cleanup
 │   ├── sleeper.php                   make bench-sleeper c="<calls> <log>"
 │   │                                 1 ms sleeps: Sleeper outside and inside a WaitGroup
 │   ├── fan-out.php                   make bench-fan-out

@@ -1,0 +1,36 @@
+{
+    "php": "8.4.15",
+    "zts": false,
+    "iterationsPerTask": 10000000,
+    "tasksPerRound": 8,
+    "rounds": 3,
+    "measurements": {
+        "sequential": {
+            "medianMs": 346.071656,
+            "samplesMs": [
+                345.047992,
+                346.071656,
+                384.063303
+            ]
+        },
+        "fork-1": {
+            "medianMs": 405.542171,
+            "samplesMs": [
+                380.3904,
+                405.542171,
+                415.201762
+            ]
+        },
+        "fork-2": {
+            "medianMs": 201.060525,
+            "samplesMs": [
+                195.239703,
+                201.060525,
+                206.072255
+            ]
+        }
+    },
+    "fork2Speedup": 1.7212312362160598,
+    "descriptorsRestored": true,
+    "childrenRemaining": ""
+}

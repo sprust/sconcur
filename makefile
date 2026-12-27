@@ -97,6 +97,29 @@ check:
 status:
 	$(PHP_EXT) bin/sconcur-status ${c}
 
+bench-fork-group:
+	$(PHP_EXT) tests/benchmarks/runtime/fork-group.php $(c)
+
+# Isolated ZTS experiment: the production NTS extension is never loaded here.
+THREAD_PROBE_IMAGE ?= sconcur-php-threads-probe
+THREAD_PROBE_CPUS ?= 2
+THREAD_PROBE_SOAK_ROUNDS ?= 1000
+
+bench-php-threads-build:
+	mkdir -p .bench-runs/php-threads-build .bench-runs/php-threads-context .bench-runs/php-threads
+	$(PHP_CLI) sh -c 'cd /sconcur/ext/bench/php-threads/native && CARGO_TARGET_DIR=/sconcur/.bench-runs/php-threads-build cargo build --release --locked'
+	cp ext/bench/php-threads/Dockerfile ext/bench/php-threads/probe.c ext/bench/php-threads/*.php .bench-runs/php-threads-context/
+	cp .bench-runs/php-threads-build/release/libsconcur_thread_probe_native.a .bench-runs/php-threads-context/probe-native.a
+	docker build -t $(THREAD_PROBE_IMAGE) .bench-runs/php-threads-context
+
+bench-php-threads-native-test:
+	$(PHP_CLI) sh -c 'cd /sconcur/ext/bench/php-threads/native && CARGO_TARGET_DIR=/sconcur/.bench-runs/php-threads-build cargo test --locked'
+
+bench-php-threads: bench-php-threads-build
+	timeout --kill-after=5 120 docker run --rm --cpus=$(THREAD_PROBE_CPUS) \
+		-e PROBE_SOAK_ROUNDS=$(THREAD_PROBE_SOAK_ROUNDS) \
+		-v "$(CURDIR)/.bench-runs/php-threads:/results" $(THREAD_PROBE_IMAGE)
+
 # The suites `make test` runs. Overridable, so a run can be narrowed to one
 # directory without a target of its own.
 TEST_PATHS = tests

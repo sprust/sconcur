@@ -1,0 +1,1247 @@
+{
+    "created_at_utc": "2026-11-04T10:28:07+00:00",
+    "loaded_extensions": [
+        "Core",
+        "date",
+        "libxml",
+        "openssl",
+        "pcre",
+        "sqlite3",
+        "zlib",
+        "ctype",
+        "curl",
+        "dom",
+        "fileinfo",
+        "filter",
+        "hash",
+        "iconv",
+        "json",
+        "mbstring",
+        "SPL",
+        "session",
+        "PDO",
+        "pdo_sqlite",
+        "standard",
+        "posix",
+        "random",
+        "readline",
+        "Reflection",
+        "Phar",
+        "SimpleXML",
+        "tokenizer",
+        "xml",
+        "xmlreader",
+        "xmlwriter",
+        "mysqlnd",
+        "pcntl",
+        "sconcur_thread_probe"
+    ],
+    "cpu_iterations_per_worker": 20000000,
+    "php_version": "8.4.15",
+    "zts": true,
+    "main_pid": 1,
+    "main_thread_id": 1,
+    "summary": {
+        "fork": {
+            "median_wall_ms": 98.926709,
+            "median_cpu_ratio": 1.9244246768585014
+        },
+        "sequential": {
+            "median_wall_ms": 194.738038,
+            "median_cpu_ratio": 0.9965201754834645
+        },
+        "parallel": {
+            "median_wall_ms": 103.532379,
+            "median_cpu_ratio": 1.946391302377008
+        },
+        "speedup": 1.880938503306294,
+        "parallel_gate": true
+    },
+    "transfers": [
+        {
+            "payload_bytes": 0,
+            "batch_ms": 0.994215
+        },
+        {
+            "payload_bytes": 1024,
+            "batch_ms": 0.742679
+        },
+        {
+            "payload_bytes": 65536,
+            "batch_ms": 0.909471
+        },
+        {
+            "payload_bytes": 1048576,
+            "batch_ms": 4.25802
+        }
+    ],
+    "native_timers": {
+        "batch_ms": 22.027818,
+        "context_ids": [
+            21,
+            22
+        ],
+        "local_tasks": [
+            1,
+            2,
+            3,
+            4
+        ]
+    },
+    "soak_rounds": 1000,
+    "resources": {
+        "before": {
+            "rss_kib": 27428,
+            "pss_kib": 27420,
+            "descriptors": 5
+        },
+        "samples": [
+            {
+                "rss_kib": 27792,
+                "pss_kib": 27784,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27792,
+                "pss_kib": 27784,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27796,
+                "pss_kib": 27788,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27796,
+                "pss_kib": 27788,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27804,
+                "pss_kib": 27796,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27812,
+                "pss_kib": 27804,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27812,
+                "pss_kib": 27804,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27812,
+                "pss_kib": 27804,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27824,
+                "pss_kib": 27816,
+                "descriptors": 5
+            },
+            {
+                "rss_kib": 27832,
+                "pss_kib": 27824,
+                "descriptors": 5
+            }
+        ],
+        "after": {
+            "rss_kib": 27832,
+            "pss_kib": 27824,
+            "descriptors": 5
+        }
+    },
+    "measurements": {
+        "fork": [
+            {
+                "wall_ns": 98926709,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 7,
+                            "thread_id": 7,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                7,
+                                7,
+                                7,
+                                7
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 7,
+                                    "after_thread_id": 7,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 7,
+                                    "after_thread_id": 7,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 7,
+                                    "after_thread_id": 7,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 7,
+                                    "after_thread_id": 7,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 94135000,
+                            "process_peak_rss_kib": 10604
+                        },
+                        "cpu_ns": 94135000,
+                        "thread_id": 7
+                    },
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 8,
+                            "thread_id": 8,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                8,
+                                8,
+                                8,
+                                8
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 8,
+                                    "after_thread_id": 8,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 8,
+                                    "after_thread_id": 8,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 8,
+                                    "after_thread_id": 8,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 8,
+                                    "after_thread_id": 8,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 96242000,
+                            "process_peak_rss_kib": 10616
+                        },
+                        "cpu_ns": 96242000,
+                        "thread_id": 8
+                    }
+                ]
+            },
+            {
+                "wall_ns": 97632329,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 9,
+                            "thread_id": 9,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                9,
+                                9,
+                                9,
+                                9
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 9,
+                                    "after_thread_id": 9,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 9,
+                                    "after_thread_id": 9,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 9,
+                                    "after_thread_id": 9,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 9,
+                                    "after_thread_id": 9,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 95210000,
+                            "process_peak_rss_kib": 10488
+                        },
+                        "cpu_ns": 95210000,
+                        "thread_id": 9
+                    },
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 10,
+                            "thread_id": 10,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                10,
+                                10,
+                                10,
+                                10
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 10,
+                                    "after_thread_id": 10,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 10,
+                                    "after_thread_id": 10,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 10,
+                                    "after_thread_id": 10,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 10,
+                                    "after_thread_id": 10,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 92933000,
+                            "process_peak_rss_kib": 10488
+                        },
+                        "cpu_ns": 92933000,
+                        "thread_id": 10
+                    }
+                ]
+            },
+            {
+                "wall_ns": 99205729,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 11,
+                            "thread_id": 11,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                11,
+                                11,
+                                11,
+                                11
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 11,
+                                    "after_thread_id": 11,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 11,
+                                    "after_thread_id": 11,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 11,
+                                    "after_thread_id": 11,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 11,
+                                    "after_thread_id": 11,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 96624000,
+                            "process_peak_rss_kib": 10424
+                        },
+                        "cpu_ns": 96624000,
+                        "thread_id": 11
+                    },
+                    {
+                        "ok": true,
+                        "value": {
+                            "pid": 12,
+                            "thread_id": 12,
+                            "context_id": 0,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                12,
+                                12,
+                                12,
+                                12
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 12,
+                                    "after_thread_id": 12,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 12,
+                                    "after_thread_id": 12,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 12,
+                                    "after_thread_id": 12,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 12,
+                                    "after_thread_id": 12,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 93481000,
+                            "process_peak_rss_kib": 10488
+                        },
+                        "cpu_ns": 93481000,
+                        "thread_id": 12
+                    }
+                ]
+            }
+        ],
+        "sequential": [
+            {
+                "wall_ns": 194738038,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 13,
+                        "context_id": 1,
+                        "started_ns": 6837685953995,
+                        "finished_ns": 6837781460875,
+                        "cpu_ns": 95490851,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 13,
+                            "context_id": 1,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                13,
+                                13,
+                                13,
+                                13
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 13,
+                                    "after_thread_id": 13,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 13,
+                                    "after_thread_id": 13,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 13,
+                                    "after_thread_id": 13,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 13,
+                                    "after_thread_id": 13,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 126675000,
+                            "process_peak_rss_kib": 24020
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 14,
+                        "context_id": 2,
+                        "started_ns": 6837782158025,
+                        "finished_ns": 6837877592650,
+                        "cpu_ns": 95398403,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 14,
+                            "context_id": 2,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                14,
+                                14,
+                                14,
+                                14
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 14,
+                                    "after_thread_id": 14,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 14,
+                                    "after_thread_id": 14,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 14,
+                                    "after_thread_id": 14,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 14,
+                                    "after_thread_id": 14,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 222362000,
+                            "process_peak_rss_kib": 24188
+                        }
+                    }
+                ]
+            },
+            {
+                "wall_ns": 191435831,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 15,
+                        "context_id": 3,
+                        "started_ns": 6837877740397,
+                        "finished_ns": 6837973604572,
+                        "cpu_ns": 95672746,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 15,
+                            "context_id": 3,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                15,
+                                15,
+                                15,
+                                15
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 15,
+                                    "after_thread_id": 15,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 15,
+                                    "after_thread_id": 15,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 15,
+                                    "after_thread_id": 15,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 15,
+                                    "after_thread_id": 15,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 318192000,
+                            "process_peak_rss_kib": 24304
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 16,
+                        "context_id": 4,
+                        "started_ns": 6837973676301,
+                        "finished_ns": 6838069050239,
+                        "cpu_ns": 95353847,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 16,
+                            "context_id": 4,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                16,
+                                16,
+                                16,
+                                16
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 16,
+                                    "after_thread_id": 16,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 16,
+                                    "after_thread_id": 16,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 16,
+                                    "after_thread_id": 16,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 16,
+                                    "after_thread_id": 16,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 413624000,
+                            "process_peak_rss_kib": 24348
+                        }
+                    }
+                ]
+            },
+            {
+                "wall_ns": 214449607,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 17,
+                        "context_id": 5,
+                        "started_ns": 6838069224535,
+                        "finished_ns": 6838183076487,
+                        "cpu_ns": 113320554,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 17,
+                            "context_id": 5,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                17,
+                                17,
+                                17,
+                                17
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 17,
+                                    "after_thread_id": 17,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 17,
+                                    "after_thread_id": 17,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 17,
+                                    "after_thread_id": 17,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 17,
+                                    "after_thread_id": 17,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 527066000,
+                            "process_peak_rss_kib": 24348
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 18,
+                        "context_id": 6,
+                        "started_ns": 6838183157807,
+                        "finished_ns": 6838283566030,
+                        "cpu_ns": 100382806,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 18,
+                            "context_id": 6,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                18,
+                                18,
+                                18,
+                                18
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 18,
+                                    "after_thread_id": 18,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 18,
+                                    "after_thread_id": 18,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 18,
+                                    "after_thread_id": 18,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 18,
+                                    "after_thread_id": 18,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 627541000,
+                            "process_peak_rss_kib": 24408
+                        }
+                    }
+                ]
+            }
+        ],
+        "parallel": [
+            {
+                "wall_ns": 125635414,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 19,
+                        "context_id": 7,
+                        "started_ns": 6838283716573,
+                        "finished_ns": 6838397435194,
+                        "cpu_ns": 113686356,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 19,
+                            "context_id": 7,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                19,
+                                19,
+                                19,
+                                19
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 19,
+                                    "after_thread_id": 19,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 19,
+                                    "after_thread_id": 19,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 19,
+                                    "after_thread_id": 19,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 19,
+                                    "after_thread_id": 19,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 854403000,
+                            "process_peak_rss_kib": 24900
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 20,
+                        "context_id": 8,
+                        "started_ns": 6838283771610,
+                        "finished_ns": 6838409262691,
+                        "cpu_ns": 125147104,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 20,
+                            "context_id": 8,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                20,
+                                20,
+                                20,
+                                20
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 20,
+                                    "after_thread_id": 20,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 20,
+                                    "after_thread_id": 20,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 20,
+                                    "after_thread_id": 20,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 20,
+                                    "after_thread_id": 20,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 866605000,
+                            "process_peak_rss_kib": 24900
+                        }
+                    }
+                ]
+            },
+            {
+                "wall_ns": 103532379,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 21,
+                        "context_id": 9,
+                        "started_ns": 6838409406786,
+                        "finished_ns": 6838512816792,
+                        "cpu_ns": 103294628,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 21,
+                            "context_id": 9,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                21,
+                                21,
+                                21,
+                                21
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 21,
+                                    "after_thread_id": 21,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 21,
+                                    "after_thread_id": 21,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 21,
+                                    "after_thread_id": 21,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 21,
+                                    "after_thread_id": 21,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 1068396000,
+                            "process_peak_rss_kib": 24900
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 22,
+                        "context_id": 10,
+                        "started_ns": 6838409409521,
+                        "finished_ns": 6838508061838,
+                        "cpu_ns": 98219894,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 22,
+                            "context_id": 10,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                22,
+                                22,
+                                22,
+                                22
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 22,
+                                    "after_thread_id": 22,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 22,
+                                    "after_thread_id": 22,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 22,
+                                    "after_thread_id": 22,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 22,
+                                    "after_thread_id": 22,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 1062539000,
+                            "process_peak_rss_kib": 24900
+                        }
+                    }
+                ]
+            },
+            {
+                "wall_ns": 96445809,
+                "jobs": [
+                    {
+                        "ok": true,
+                        "thread_id": 23,
+                        "context_id": 11,
+                        "started_ns": 6838512953619,
+                        "finished_ns": 6838609319209,
+                        "cpu_ns": 96128196,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 23,
+                            "context_id": 11,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                23,
+                                23,
+                                23,
+                                23
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 23,
+                                    "after_thread_id": 23,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 23,
+                                    "after_thread_id": 23,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 23,
+                                    "after_thread_id": 23,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 23,
+                                    "after_thread_id": 23,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 1256482000,
+                            "process_peak_rss_kib": 24956
+                        }
+                    },
+                    {
+                        "ok": true,
+                        "thread_id": 24,
+                        "context_id": 12,
+                        "started_ns": 6838512954241,
+                        "finished_ns": 6838604758629,
+                        "cpu_ns": 91783111,
+                        "exit_status": 0,
+                        "value": {
+                            "pid": 1,
+                            "thread_id": 24,
+                            "context_id": 12,
+                            "iterations_per_fiber": 5000000,
+                            "worker_state": 1,
+                            "suspended_on": [
+                                24,
+                                24,
+                                24,
+                                24
+                            ],
+                            "fibers": [
+                                {
+                                    "before_thread_id": 24,
+                                    "after_thread_id": 24,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 1,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 24,
+                                    "after_thread_id": 24,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 2,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 24,
+                                    "after_thread_id": 24,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 3,
+                                    "timer_started": true
+                                },
+                                {
+                                    "before_thread_id": 24,
+                                    "after_thread_id": 24,
+                                    "resume_token": 42,
+                                    "sum": 32801940,
+                                    "task_id": 4,
+                                    "timer_started": true
+                                }
+                            ],
+                            "input_sha256": "dbb622a98f9511c9546c7ac63cb067ca191c565dc02f8441bb7b61e6ec6e6a9c",
+                            "process_cpu_ns": 1251120000,
+                            "process_peak_rss_kib": 24956
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+}

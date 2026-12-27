@@ -62,7 +62,8 @@ SConcur equivalents (see [What it replaces](#what-it-replaces)), wrap them in
 coroutines (closures that `WaitGroup` runs each in its own PHP Fiber), and the
 work moves into the extension and runs there in parallel. The total time is
 bound by the slowest operation, not by their sum. PHP stays a thin
-orchestration layer; all concurrency lives below it.
+orchestration layer for I/O. For PHP CPU work, [ForkGroup](docs/fork-group.md)
+runs closures in separate processes.
 
 ## Example
 
@@ -204,10 +205,10 @@ Everything else follows from that:
   concurrency *between* requests: the request ends when its work does, and the
   pools go with it, because releasing the extension at request shutdown closes
   them.
-- `pcntl_fork` is supported, including after the extension has run work. Only the
-  forking thread survives into the child, so the runtime it inherits has no
-  worker threads left; the extension notices and rebuilds it on the child's next
-  call. The parent is unaffected.
+- Fork before starting asynchronous work. `ProcessControl` and `ForkGroup` refuse
+  a fork once the runtime or other threads run. Raw `pcntl_fork` bypasses that
+  guard: rebuilding extension state in a child does not repair locks inherited
+  from other threads.
 - NTS (non-thread-safe) only. A ZTS PHP refuses to load the NTS `.so` outright,
   and rebuilding it for ZTS would not help: the extension holds its state per
   process on the assumption that one PHP thread issues every call, while the PHP
@@ -295,6 +296,7 @@ The crates the core is built on:
   commands, cursors, pub/sub.
 - [Files](docs/files.md) — file operations off the PHP thread: reads and writes,
   metadata, directories, streams and a chunked writer.
+- [ForkGroup](docs/fork-group.md) — arbitrary closures in separate processes for PHP CPU work.
 - [Worker master](docs/worker-master.md) — a supervisor for pools of workers, built in
   the process that loaded the application; every worker is a fork of it.
 - [Server statistics](docs/admin-stats.md) — `GET /api/stats`, live panel, SSE,

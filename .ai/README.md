@@ -57,6 +57,8 @@ User-facing documentation (each doc also exists in Russian as `*.ru.md`):
 - History: [the move to Rust](../docs/rust-core.md) — the threshold the port had to
   pass and what it measured, kept as a record rather than a live comparison
 - [.ai/plans/](plans/) — detailed designs for roadmap items
+- [PHP parallelism](plans/php-thread-pool/php-thread-pool.md) — ZTS research and
+  the fork-per-task implementation decision
 - [.ai/soak-analysis.md](soak-analysis.md) — running and reading the memory and failure
   soaks: which memory to read, descriptors and zombies, losses per death, taking apart a
   difference between two launches, proving a test catches the bug
@@ -292,6 +294,9 @@ feature's doc. Key PHP classes not covered there:
   every 500 ms and says ready once; `ForkedWorker` makes it ask afresh
   (`Scheduler::forgetSupervision()`). A group that never comes up ends the master with
   `WorkerMaster::EXIT_NEVER_CAME_UP` (70).
+- `ForkGroup`, `Fork/ForkTask` — bounded fork-per-task execution of arbitrary inherited
+  closures from a runtime-free parent; separate result pipe, child-local WaitGroup,
+  forced cancellation and reaping. See [fork-group](../docs/fork-group.md).
 - `Process/ProcessControl` — process control for the worker master and the
   long-lived workers it runs, over the `process` export, in place of ext-pcntl and
   ext-posix, and the worker's heartbeat marks; `@internal`. Commands are

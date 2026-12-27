@@ -42,6 +42,8 @@ pub fn fork(params: ForkParams) -> Result<Value, Error> {
 
     let heartbeat = if params.heartbeat { Some(pipe()?) } else { None };
 
+    let result = if params.result { Some(pipe()?) } else { None };
+
     let watched = signals::snapshot();
     let mask = signals::block(&watched);
 
@@ -55,7 +57,7 @@ pub fn fork(params: ForkParams) -> Result<Value, Error> {
         signals::reset_in_child(&watched);
         signals::unblock(&mask);
 
-        return Ok(prepare_child(&params.keep, output, heartbeat));
+        return Ok(prepare_child(&params.keep, output, heartbeat, result));
     }
 
     signals::unblock(&mask);
@@ -74,13 +76,16 @@ pub fn fork(params: ForkParams) -> Result<Value, Error> {
     let heartbeat = heartbeat.map_or(-1, |pipe| handed_over(pipe.read));
 
     // One for each pipe, and a couple for whatever else PHP opens on the way.
-    remember_free_numbers(3 + 2);
+    let result = result.map_or(-1, |pipe| handed_over(pipe.read));
+
+    remember_free_numbers(4 + 2);
 
     Ok(Map::new()
         .set("pid", pid as i64)
         .set("out", stdout as i64)
         .set("err", stderr as i64)
         .set("hb", heartbeat as i64)
+        .set("res", result as i64)
         .into())
 }
 
@@ -115,7 +120,7 @@ pub fn refuse_unless_alone() -> Result<(), Error> {
 /// sysexits.h, an operating system error.
 const UNISOLATED_EXIT_CODE: c_int = 71;
 
-fn prepare_child(keep: &[i64], output: Option<(Pipe, Pipe)>, heartbeat: Option<Pipe>) -> Value {
+fn prepare_child(keep: &[i64], output: Option<(Pipe, Pipe)>, heartbeat: Option<Pipe>, result: Option<Pipe>) -> Value {
     // The pipes first, so that a child failing past this point says so where its
     // parent reads it.
     if let Some((stdout, stderr)) = output {
@@ -145,7 +150,14 @@ fn prepare_child(keep: &[i64], output: Option<(Pipe, Pipe)>, heartbeat: Option<P
     // stream on it, so nothing this worker execs inherits it.
     let heartbeat = heartbeat.map(|pipe| pipe.write.into_raw_fd());
 
-    neutralize(null, keep, heartbeat.unwrap_or(-1));
+    let result = result.map(|pipe| pipe.write.into_raw_fd());
+    let mut keep = keep.to_vec();
+
+    if let Some(descriptor) = result {
+        keep.push(descriptor as i64);
+    }
+
+    neutralize(null, &keep, heartbeat.unwrap_or(-1));
 
     // What the child keeps is the child's own — the application's descriptors, which
     // the parent may have been handed without the flag by whatever started it — and
@@ -164,7 +176,9 @@ fn prepare_child(keep: &[i64], output: Option<(Pipe, Pipe)>, heartbeat: Option<P
 
     unsafe { crate::sconcur_after_fork_in_child() };
 
-    Map::new().set("pid", 0_i64).into()
+    remember_free_numbers(3);
+
+    Map::new().set("pid", 0_i64).set("res", result.unwrap_or(-1) as i64).into()
 }
 
 /// Points every descriptor above stderr at /dev/null, except the ones asked to be

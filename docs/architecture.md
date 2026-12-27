@@ -5,6 +5,11 @@ English | [Русский](architecture.ru.md)
 The PHP Fiber ↔ runtime task pairing, the scheduler, the layers and the lifecycle
 of one task. See also the [README](../README.md).
 
+`ForkGroup` is the separate process API for PHP CPU work. Its parent stays
+runtime-free and inherits closures into bounded child processes, each with a local
+`WaitGroup`. Results return through a dedicated pipe. See [ForkGroup](fork-group.md)
+for its lifecycle and transport limits.
+
 ## How it works
 
 `WaitGroup` is the public API of a coroutine group built on PHP Fibers. Each
