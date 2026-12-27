@@ -43,34 +43,34 @@
 
 ## Блок 5 — Клиенты и фичи: HTTP Client, Socket/WS, AMQP, Redis, MongoDB, Files
 
-- [ ] Проброс `FlowStoppedException` перед `catch (Throwable)` в `HttpClient::sendRequest()`, `HttpClient::download()`, `SocketClient::connect()`, `WsClient::connect()`, `ResponseBodyStream::__toString()`.
-- [ ] HTTP Client (`ext/src/features/httpclient/`, `src/Features/HttpClient/`):
+- [x] Проброс `FlowStoppedException` перед `catch (Throwable)` в `HttpClient::sendRequest()`, `HttpClient::download()`, `SocketClient::connect()`, `WsClient::connect()`, `ResponseBodyStream::__toString()`.
+- [x] HTTP Client (`ext/src/features/httpclient/`, `src/Features/HttpClient/`):
   - `RequestParams::verify_tls` по умолчанию `true` (fail-closed);
   - ограничить размер кеша `Clients`;
   - в `download()` применять `max_response_body`, `response_header_timeout_ms`, отмену `task.context().cancelled()` и удалять недописанный файл только в режиме `Create`;
   - добавить `CancellationToken` в `ResponseState` (отмена до `lock()` в `close()`);
   - валидация числовых параметров в `HttpClientOptions`.
-- [ ] WebSocket и Socket (`ext/src/features/ws*`, `socket*`, `ext/src/socket/frame.rs`, `src/Features/Socket/`):
+- [x] WebSocket и Socket (`ext/src/features/ws*`, `socket*`, `ext/src/socket/frame.rs`, `src/Features/Socket/`):
   - обернуть отправку `Frame::close` в `write_timeout` в `wsserver` и `wsclient`;
   - учитывать `pending.closed.cancelled()` в таймированном чтении `wsclient`;
   - таймаут чтения заголовков при WS-upgrade и ограничение числа ожидающих соединений;
   - проверка `u32::try_from(payload.len())` в `socket::frame::write_frame`;
   - `AbstractConnection::close()` с проверкой `FeatureExecutor::canAwait()` и `__destruct()` для очистки на sync-пути;
   - не включать сырой URL с секретами в исключение `WsClient::connect()`.
-- [ ] AMQP (`src/Features/Amqp/`, `ext/src/features/amqp/`):
+- [x] AMQP (`src/Features/Amqp/`, `ext/src/features/amqp/`):
   - обернуть вызов `$onError` в `try/catch` внутри `QueueConsumer::reportFailure()`, чтобы не пропускать `settle()`;
   - не включать сырой DSN с паролем в исключение `ConnectionOptions::fromDsn()`;
   - таймаут на cleanup `channel.close()` в `ext/src/features/amqp/channels.rs`;
   - вынести чтение TLS-файлов в `ext/src/features/amqp/connections.rs` на `tokio::fs`;
   - проверять `FeatureExecutor::canAwait()` в `Amqp\Connection::close()`.
-- [ ] Redis, MongoDB, Files и `Flows`:
+- [x] Redis, MongoDB, Files и `Flows`:
   - `ext/src/features/redis/dsn.rs`: не возвращать сырой DSN с паролем в ошибке неподдерживаемой схемы;
   - `ext/src/flows/flows.rs`: ограничить размер `Flows::pool`;
   - `ext/src/features/files/`: `.take(max_read_bytes + 1)` в `read_file`, `Budget` в `write_atomic`, криптостойкая энтропия для временных имён, `canAwait()` в `FileWriter::close()`;
   - `ext/src/features/mongodb/`: учёт таймаутов и отмены flow при коннекте/командах/закрытии курсора, лимит кеша `Clients`;
   - `src/Features/Mongodb/Payloads/BulkWritePayloadParameters.php`: закрыть 3 `TODO` (валидация и опции), `IteratorResult::valid()` до `rewind()` и пустые батчи, закрыть `markTestIncomplete()` в `MongodbFieldsOrderBulkWriteUpdateOneTest.php`;
   - добавить `#[\SensitiveParameter]` на конструкторы с DSN/паролями/токенами.
-- [ ] Добавить Rust-тесты и PHPUnit-тесты по ключевым исправлениям блока.
+- [x] Добавить Rust-тесты и PHPUnit-тесты по ключевым исправлениям блока.
 
 ## Блок 6 — WorkerMaster и Telemetry (`PanelServer`, `Collector`, `WorkerProcess`, `MasterControl`)
 

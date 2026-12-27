@@ -283,22 +283,17 @@ pub async fn temporary_file(task: &Task, envelope: &mut payloads::Envelope<'_>) 
         let mut last_error = None;
 
         for _ in 0..TEMPORARY_NAME_ATTEMPTS {
-            // The nanosecond clock goes into the name for the same reason the
-            // atomic write's sibling carries one: O_EXCL stops a neighbour
-            // redirecting the file, but a fully predictable name still lets one
-            // occupy the next ten and make this fail.
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.subsec_nanos())
-                .unwrap_or(0);
+            // Mix OS CSPRNG entropy from /dev/urandom (falling back to subsec_nanos)
+            // so a local peer in a shared directory cannot predict the next ten names.
+            let entropy = random_u64();
 
             let path = format!(
-                "{}/{}{}-{}-{:08x}{}",
+                "{}/{}{}-{}-{:016x}{}",
                 directory.trim_end_matches('/'),
                 prefix,
                 std::process::id(),
                 TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed),
-                nanos,
+                entropy,
                 suffix,
             );
 
@@ -393,6 +388,25 @@ where
         }
         None => {}
     }
+}
+
+/// Reads 8 random bytes from `/dev/urandom`, falling back to monotonic clock
+/// nanoseconds if `/dev/urandom` is unavailable (e.g., restricted chroot).
+fn random_u64() -> u64 {
+    use std::io::Read;
+
+    let mut bytes = [0u8; 8];
+
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        if file.read_exact(&mut bytes).is_ok() {
+            return u64::from_ne_bytes(bytes);
+        }
+    }
+
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

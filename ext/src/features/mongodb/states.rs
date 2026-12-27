@@ -9,6 +9,7 @@ use mongodb::bson::Document;
 use mongodb::Cursor;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::dto::{Message, Result};
 use crate::errs::Factory;
@@ -22,6 +23,7 @@ pub struct CursorState {
     batch_size: i64,
     err_factory: &'static Factory,
     start_time: Instant,
+    cancel: CancellationToken,
     /// Shared so `close` can hand the drop to the runtime instead of racing a
     /// batch for the lock.
     inner: Arc<tokio::sync::Mutex<CursorInner>>,
@@ -46,6 +48,7 @@ impl CursorState {
             batch_size,
             err_factory,
             start_time: Instant::now(),
+            cancel: CancellationToken::new(),
             inner: Arc::new(tokio::sync::Mutex::new(CursorInner {
                 cursor: Some(cursor),
                 pending: None,
@@ -71,6 +74,13 @@ impl StateContract for CursorState {
         Box::pin(async move {
             let mut inner = self.inner.lock().await;
 
+            if self.cancel.is_cancelled() {
+                return Result::error(
+                    &self.message,
+                    self.err_factory.by_text("cursor closed"),
+                );
+            }
+
             let mut documents: Vec<Document> = Vec::new();
 
             if let Some(pending) = inner.pending.take() {
@@ -89,7 +99,18 @@ impl StateContract for CursorState {
                 if documents.len() >= limit {
                     // Look one document ahead: if there is more, this batch is
                     // non-final and the peeked document is stashed.
-                    match advance(&mut inner).await {
+                    let next_doc = tokio::select! {
+                        biased;
+                        _ = self.cancel.cancelled() => {
+                            return Result::error(
+                                &self.message,
+                                self.err_factory.by_text("cursor closed"),
+                            );
+                        }
+                        doc = advance(&mut inner) => doc,
+                    };
+
+                    match next_doc {
                         Ok(Some(document)) => {
                             inner.pending = Some(document);
 
@@ -105,7 +126,18 @@ impl StateContract for CursorState {
                     }
                 }
 
-                match advance(&mut inner).await {
+                let next_doc = tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => {
+                        return Result::error(
+                            &self.message,
+                            self.err_factory.by_text("cursor closed"),
+                        );
+                    }
+                    doc = advance(&mut inner) => doc,
+                };
+
+                match next_doc {
                     Ok(Some(document)) => documents.push(document),
                     Ok(None) => return self.batch(&documents, false),
                     Err(error) => {
@@ -121,6 +153,9 @@ impl StateContract for CursorState {
 
     fn close(&self) -> crate::states::StateCloseFuture<'_> {
         Box::pin(async move {
+            // Cancel before locking so an in-flight advance() unblocks promptly.
+            self.cancel.cancel();
+
             // Dropping the cursor is what closes it server-side: the driver
             // sends killCursors from the cursor's own drop. Awaited rather than
             // spawned, so an abandoned cursor is gone before PHP asks the server

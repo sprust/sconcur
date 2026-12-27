@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace SConcur\Features\WsClient;
 
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\UnexpectedResponseFormatException;
 use SConcur\Exceptions\WsClient\WsClientConnectException;
 use SConcur\Features\FeatureExecutor;
 use SConcur\Features\WsClient\Dto\Connection;
 use SConcur\Features\WsClient\Payloads\ConnectPayload;
 use SConcur\Features\WsClient\Payloads\ConnectPayloadParameters;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -34,7 +36,7 @@ readonly class WsClient
      * Connection. Throws WsClientConnectException on a dial/handshake failure (connection
      * refused, DNS failure, connect timeout, rejected upgrade).
      */
-    public function connect(string $url): Connection
+    public function connect(#[SensitiveParameter] string $url): Connection
     {
         try {
             $result = FeatureExecutor::exec(
@@ -49,9 +51,11 @@ readonly class WsClient
                     ),
                 ),
             );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             throw new WsClientConnectException(
-                message: "Failed to connect to $url: " . $exception->getMessage(),
+                message: 'Failed to connect to ' . self::redactUrl($url) . ': ' . $exception->getMessage(),
                 previous: $exception,
             );
         }
@@ -72,5 +76,24 @@ readonly class WsClient
             inboundKey: $result->key,
             subprotocol: (string) ($meta['su'] ?? ''),
         );
+    }
+
+    /**
+     * Strips userinfo and query parameters so tokens or passwords embedded in a
+     * WebSocket URL do not leak into exception messages or logs.
+     */
+    protected static function redactUrl(string $url): string
+    {
+        $parts = parse_url($url);
+
+        if ($parts === false || !isset($parts['host'])) {
+            return '<ws-url>';
+        }
+
+        $scheme = isset($parts['scheme']) ? $parts['scheme'] . '://' : '';
+        $port   = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $path   = $parts['path'] ?? '';
+
+        return $scheme . $parts['host'] . $port . $path;
     }
 }

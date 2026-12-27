@@ -383,13 +383,20 @@ fn spawn_read_loop(
             let read = reader.read_frame(&mut send_obligated);
 
             let frame = if idle_timeout_ms > 0 {
-                match tokio::time::timeout(Duration::from_millis(idle_timeout_ms as u64), read)
-                    .await
-                {
-                    Ok(frame) => frame,
-                    // The idle deadline ends the input; the handler sees
-                    // end-of-stream, not an error.
-                    Err(_) => break,
+                let timed = tokio::time::timeout(
+                    Duration::from_millis(idle_timeout_ms as u64),
+                    read,
+                );
+
+                tokio::select! {
+                    biased;
+                    _ = pending.closed.cancelled() => break,
+                    result = timed => match result {
+                        Ok(frame) => frame,
+                        // The idle deadline ends the input; the handler sees
+                        // end-of-stream, not an error.
+                        Err(_) => break,
+                    },
                 }
             } else {
                 tokio::select! {
@@ -447,11 +454,14 @@ fn spawn_write_loop(
             };
 
             if command.kind == WriteKind::Close {
-                let _ = writer
-                    .lock()
-                    .await
-                    .write_frame(Frame::close(1000, b""))
-                    .await;
+                let _ = tokio::time::timeout(write_timeout, async {
+                    writer
+                        .lock()
+                        .await
+                        .write_frame(Frame::close(1000, b""))
+                        .await
+                })
+                .await;
 
                 let _ = command.done.send(Ok(()));
 

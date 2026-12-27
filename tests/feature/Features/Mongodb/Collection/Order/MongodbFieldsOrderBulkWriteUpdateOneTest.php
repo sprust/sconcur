@@ -6,14 +6,39 @@ namespace SConcur\Tests\Feature\Features\Mongodb\Collection\Order;
 
 use SConcur\Tests\Feature\Features\Mongodb\Collection\BaseMongodbOrderTestCase;
 
-// TODO: not sorted for upper level
+/**
+ * MongoDB's `$set` update operator sorts top-level fields lexicographically on the
+ * server side, while preserving key insertion order inside each nested subdocument.
+ */
 class MongodbFieldsOrderBulkWriteUpdateOneTest extends BaseMongodbOrderTestCase
 {
-    protected function setUp(): void
+    public function test(): void
     {
-        parent::setUp();
+        $this->insertDocument($this->document);
 
-        self::markTestIncomplete();
+        $document = $this->sconcurCollection->findOne(
+            filter: [],
+            projection: [
+                '_id' => 0,
+            ],
+        );
+
+        self::assertNotNull($document);
+        self::assertCount($this->keysCount, $document);
+
+        foreach ($this->keys as $rootKey) {
+            self::assertArrayHasKey($rootKey, $document);
+
+            $nestedDocumentKeys = array_keys($document[$rootKey]);
+
+            foreach ($this->keys as $nestedIndex => $nestedKey) {
+                self::assertSame(
+                    $nestedKey,
+                    $nestedDocumentKeys[$nestedIndex],
+                    "Failed asserting nested key [$rootKey.$nestedKey] at index [$nestedKey]",
+                );
+            }
+        }
     }
 
     protected function getCollectionName(): string

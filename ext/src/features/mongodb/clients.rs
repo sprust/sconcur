@@ -13,6 +13,10 @@ use std::time::Duration;
 
 pub type Error = String;
 
+/// Bounds the cached MongoDB clients so callers varying URIs or timeouts cannot
+/// accumulate topologies indefinitely.
+const MAX_CACHED_CLIENTS: usize = 64;
+
 /// Keyed by the settings that change what the client *is*, not merely what a
 /// single call does — two tasks differing only in their per-call timeout share
 /// a client, two differing in server selection do not.
@@ -59,6 +63,12 @@ impl Clients {
         let client = Client::with_options(options).map_err(|error| format!("connect: {error}"))?;
 
         let mut clients = self.clients.lock().unwrap();
+
+        if clients.len() >= MAX_CACHED_CLIENTS && !clients.contains_key(&key) {
+            if let Some(evict_key) = clients.keys().next().cloned() {
+                clients.remove(&evict_key);
+            }
+        }
 
         // Another task may have built the same client meanwhile; keep the one
         // already registered so the topology is not duplicated.

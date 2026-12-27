@@ -572,7 +572,16 @@ class QueueConsumer
     protected function reportFailure(Throwable $exception, Delivery $delivery, null|Closure $onError): void
     {
         if ($onError !== null) {
-            $onError($exception, $delivery);
+            try {
+                $onError($exception, $delivery);
+            } catch (Throwable $hookException) {
+                static::logServerEvent(sprintf(
+                    'consumer: onError hook failed on %s: %s: %s',
+                    $delivery->routingKey,
+                    $hookException::class,
+                    $hookException->getMessage(),
+                ));
+            }
 
             return;
         }

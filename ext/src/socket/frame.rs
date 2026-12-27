@@ -59,9 +59,12 @@ pub async fn write_frame<W>(writer: &mut W, payload: &[u8]) -> Result<(), String
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
+    let length = u32::try_from(payload.len())
+        .map_err(|_| format!("frame payload length {} exceeds u32::MAX", payload.len()))?;
+
     let mut buffer = Vec::with_capacity(FRAME_LENGTH_SIZE + payload.len());
 
-    buffer.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    buffer.extend_from_slice(&length.to_be_bytes());
     buffer.extend_from_slice(payload);
 
     writer

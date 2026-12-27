@@ -114,10 +114,12 @@ abstract class AbstractConnection
 
         $this->closed = true;
 
-        try {
-            FeatureExecutor::exec(payload: $this->closePayload());
-        } catch (Throwable) {
-            // The connection is already gone — nothing to close.
+        if (FeatureExecutor::canAwait()) {
+            try {
+                FeatureExecutor::exec(payload: $this->closePayload());
+            } catch (Throwable) {
+                // The connection is already gone — nothing to close.
+            }
         }
 
         // Release the one-off sync flow that owns this connection, so an early close
@@ -130,5 +132,16 @@ abstract class AbstractConnection
     public function isClosed(): bool
     {
         return $this->closed;
+    }
+
+    public function __destruct()
+    {
+        if ($this->closed) {
+            return;
+        }
+
+        $this->closed = true;
+
+        State::releaseSyncTaskFlow($this->inboundKey);
     }
 }

@@ -6,6 +6,7 @@ namespace SConcur\Features\HttpClient\Dto;
 
 use Psr\Http\Message\StreamInterface;
 use SConcur\Dto\TaskResultDto;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\HttpClient\HttpClientException;
 use SConcur\Features\FeatureExecutor;
 use SConcur\State;
@@ -230,6 +231,8 @@ class ResponseBodyStream implements StreamInterface
     {
         try {
             return $this->getContents();
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             if ($this->throwOnToStringError) {
                 throw $exception;

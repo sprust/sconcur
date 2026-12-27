@@ -17,7 +17,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +42,7 @@ static ERRORS: Factory = Factory::new("wsServer");
 const CONNECTION_QUEUE_SIZE: usize = 1024;
 const MESSAGE_QUEUE_SIZE: usize = 64;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const DEFAULT_HANDSHAKE_TIMEOUT_MS: i64 = 10_000;
 const DEFAULT_WRITE_TIMEOUT_MS: i64 = 30_000;
 const DEFAULT_MAX_MESSAGE_BYTES: i64 = 1 << 20;
 
@@ -99,6 +100,7 @@ impl Feature for WsFeature {
 
 #[derive(Clone)]
 struct Config {
+    handshake_timeout_ms: i64,
     idle_timeout_ms: i64,
     write_timeout_ms: i64,
     ping_interval_ms: i64,
@@ -115,6 +117,11 @@ struct Config {
 impl Config {
     fn from(payload: &payloads::ServePayload) -> Self {
         Config {
+            handshake_timeout_ms: if payload.handshake_timeout_ms > 0 {
+                payload.handshake_timeout_ms
+            } else {
+                DEFAULT_HANDSHAKE_TIMEOUT_MS
+            },
             idle_timeout_ms: payload.idle_timeout_ms.max(0),
             write_timeout_ms: if payload.write_timeout_ms > 0 {
                 payload.write_timeout_ms
@@ -278,6 +285,8 @@ async fn accept_loop(
         let slots = slots.clone();
 
         tokio::spawn(async move {
+            let handshake_timeout_ms = config.handshake_timeout_ms;
+
             let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let message = message.clone();
                 let config = config.clone();
@@ -303,7 +312,14 @@ async fn accept_loop(
                 }
             });
 
-            let _ = hyper::server::conn::http1::Builder::new()
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder.timer(TokioTimer::new());
+
+            if handshake_timeout_ms > 0 {
+                builder.header_read_timeout(Duration::from_millis(handshake_timeout_ms as u64));
+            }
+
+            let _ = builder
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades()
                 .await;
@@ -692,11 +708,14 @@ async fn write_loop(
         };
 
         if command.kind == WriteKind::Close {
-            let _ = writer
-                .lock()
-                .await
-                .write_frame(Frame::close(1000, b""))
-                .await;
+            let _ = tokio::time::timeout(write_timeout, async {
+                writer
+                    .lock()
+                    .await
+                    .write_frame(Frame::close(1000, b""))
+                    .await
+            })
+            .await;
 
             let _ = command.done.send(Ok(()));
 

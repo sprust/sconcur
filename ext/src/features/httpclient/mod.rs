@@ -421,14 +421,30 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
         return;
     };
 
-    let response = match builder.body(params.take_body_bytes()).send().await {
-        Ok(response) => response,
-        Err(error) => {
-            task.add_result(Result::error(message, network_error(&error.to_string())))
-                .await;
+    let response_header_timeout = (params.response_header_timeout_ms > 0)
+        .then(|| Duration::from_millis(params.response_header_timeout_ms as u64));
 
-            return;
-        }
+    let send_future = builder.body(params.take_body_bytes()).send();
+    let response = tokio::select! {
+        biased;
+        _ = task.context().cancelled() => return,
+        sent = async {
+            match response_header_timeout {
+                Some(limit) => match tokio::time::timeout(limit, send_future).await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(_) => Err("response header timeout".to_string()),
+                },
+                None => send_future.await.map_err(|error| error.to_string()),
+            }
+        } => match sent {
+            Ok(response) => response,
+            Err(error) => {
+                task.add_result(Result::error(message, network_error(&error)))
+                    .await;
+
+                return;
+            }
+        },
     };
 
     let status = response.status();
@@ -449,6 +465,11 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
 
         return;
     }
+
+    // Record whether the target already existed (including as a symlink) before
+    // opening so a failed Replace over an existing file/symlink does not unlink it.
+    let existed_before = tokio::fs::symlink_metadata(&params.sink_path).await.is_ok();
+    let created_by_us = params.sink_mode == "crt" || (params.sink_mode == "rpl" && !existed_before);
 
     // The PHP side's create permission, or the usual default.
     // tokio's OpenOptions carries mode() itself, so the unix extension trait is
@@ -477,11 +498,27 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
 
     use futures_util::StreamExt;
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next_chunk = tokio::select! {
+            biased;
+            _ = task.context().cancelled() => {
+                drop(file);
+                drop_partial(&params.sink_path, created_by_us).await;
+
+                return;
+            }
+            item = stream.next() => item,
+        };
+
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(error) => {
-                drop_partial(&params.sink_path, &params.sink_mode).await;
+                drop(file);
+                drop_partial(&params.sink_path, created_by_us).await;
 
                 task.add_result(Result::error(message, network_error(&error.to_string())))
                     .await;
@@ -490,8 +527,24 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
             }
         };
 
+        if params.max_response_body > 0
+            && written.saturating_add(chunk.len() as i64) > params.max_response_body
+        {
+            drop(file);
+            drop_partial(&params.sink_path, created_by_us).await;
+
+            task.add_result(Result::error(
+                message,
+                network_error("response body exceeds maxResponseBody"),
+            ))
+            .await;
+
+            return;
+        }
+
         if let Err(error) = file.write_all(&chunk).await {
-            drop_partial(&params.sink_path, &params.sink_mode).await;
+            drop(file);
+            drop_partial(&params.sink_path, created_by_us).await;
 
             task.add_result(Result::error(message, ERRORS.by_err("write sink", error)))
                 .await;
@@ -503,6 +556,9 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
     }
 
     if let Err(error) = file.flush().await {
+        drop(file);
+        drop_partial(&params.sink_path, created_by_us).await;
+
         task.add_result(Result::error(message, ERRORS.by_err("close sink", error)))
             .await;
 
@@ -523,11 +579,10 @@ async fn download(task: &Task, builder: reqwest::RequestBuilder, params: &mut pa
     .await;
 }
 
-/// Removes a half-written download. Append is left alone: the file already held
-/// something before the request, and truncating it would destroy data the caller
-/// never asked to replace.
-async fn drop_partial(path: &str, mode: &str) {
-    if mode == "app" {
+/// Removes a half-written download only when this call created the destination
+/// file: Append and Replace over an existing file or symlink are left intact.
+async fn drop_partial(path: &str, created_by_us: bool) {
+    if !created_by_us {
         return;
     }
 

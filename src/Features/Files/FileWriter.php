@@ -123,6 +123,12 @@ class FileWriter
     {
         $this->assertOpen();
 
+        if (!FeatureExecutor::canAwait()) {
+            $this->release();
+
+            return $this->writtenBytes;
+        }
+
         try {
             $result = $this->execute(
                 command: FilesCommandEnum::WriteClose,

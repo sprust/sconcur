@@ -7,6 +7,10 @@ use tokio_util::sync::CancellationToken;
 use crate::flows::Flow;
 use crate::tasks::ResultSink;
 
+/// Caps recycled Flow structs so a concurrency spike does not retain unbounded
+/// idle allocations for the process lifetime.
+const MAX_POOLED_FLOWS: usize = 256;
+
 pub struct Flows {
     inner: Mutex<FlowsInner>,
 }
@@ -78,7 +82,7 @@ impl Flows {
         // Only the last holder may recycle it: a task still running keeps its
         // own Arc, and re-arming under it would swap the flow beneath a live
         // task.
-        if Arc::strong_count(&flow) == 1 {
+        if Arc::strong_count(&flow) == 1 && inner.pool.len() < MAX_POOLED_FLOWS {
             inner.pool.push(flow);
         }
     }

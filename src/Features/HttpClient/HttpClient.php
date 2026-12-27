@@ -9,6 +9,7 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\HttpClient\DownloadException;
 use SConcur\Exceptions\HttpClient\HttpClientException;
 use SConcur\Exceptions\HttpClient\NetworkException;
@@ -62,6 +63,8 @@ readonly class HttpClient implements ClientInterface
                         requestId: '',
                     ),
                 );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             throw $this->toClientException(
                 exception: $exception,
@@ -106,6 +109,8 @@ readonly class HttpClient implements ClientInterface
                     downloadBufferSizeBytes: $bufferSizeBytes,
                 ),
             );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             throw new DownloadException(
                 message: $exception->getMessage(),

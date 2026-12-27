@@ -6,6 +6,7 @@ namespace SConcur\Features\Amqp;
 
 use SConcur\Exceptions\Amqp\ConnectionException;
 use SConcur\Features\Amqp\Support\AmqpResource;
+use SConcur\Features\FeatureExecutor;
 
 /**
  * A connection to an AMQP broker: the options plus the handle the extension side gave back for
@@ -265,6 +266,17 @@ class Connection extends AmqpResource
     /** Hands one handle back to the extension side. */
     protected function disconnect(string $connectionId): void
     {
+        if (!FeatureExecutor::canAwait()) {
+            $this->pushDetached(
+                command: AmqpCommandEnum::Disconnect,
+                data: [
+                    'cid' => $connectionId,
+                ],
+            );
+
+            return;
+        }
+
         $this->runCommand(
             command: AmqpCommandEnum::Disconnect,
             data: [

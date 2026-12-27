@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Features\Amqp;
 
 use SConcur\Exceptions\Amqp\InvalidConnectionOptionException;
+use SensitiveParameter;
 
 /**
  * Everything a Connection needs to reach a broker, settled once and never changed after: a
@@ -50,6 +51,7 @@ readonly class ConnectionOptions
         public string $host = 'localhost',
         public int $port = 5672,
         public string $login = 'guest',
+        #[SensitiveParameter]
         public string $password = 'guest',
         public string $vhost = '/',
         public float $connectTimeoutSeconds = 0.0,
@@ -188,12 +190,12 @@ readonly class ConnectionOptions
      * and a vhost containing a slash is written `%2f`. Everything else is a query
      * parameter, named as the broker's own URI documentation names it.
      */
-    public static function fromDsn(string $dsn): self
+    public static function fromDsn(#[SensitiveParameter] string $dsn): self
     {
         $parts = parse_url($dsn);
 
         if ($parts === false || !isset($parts['scheme'])) {
-            throw new InvalidConnectionOptionException(message: "Could not parse the AMQP URI '$dsn'.");
+            throw new InvalidConnectionOptionException(message: 'Could not parse the AMQP URI.');
         }
 
         $scheme = strtolower((string) $parts['scheme']);

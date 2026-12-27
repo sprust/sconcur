@@ -80,6 +80,8 @@ class IteratorResult implements Iterator
 
         $this->resetProperties();
 
+        $this->isFinished = false;
+
         $taskResult = FeatureExecutor::exec(
             payload: $this->payload,
         );
@@ -100,23 +102,33 @@ class IteratorResult implements Iterator
 
     protected function nextItem(): void
     {
-        if ($this->items !== null && isset($this->items[$this->itemIndex])) {
-            $this->currentKey   = $this->globalIndex;
-            $this->currentValue = $this->items[$this->itemIndex];
-            ++$this->globalIndex;
-            ++$this->itemIndex;
+        while (true) {
+            if ($this->items !== null && isset($this->items[$this->itemIndex])) {
+                $this->currentKey   = $this->globalIndex;
+                $this->currentValue = $this->items[$this->itemIndex];
+                ++$this->globalIndex;
+                ++$this->itemIndex;
 
-            if (!isset($this->items[$this->itemIndex])) {
-                $this->items = null;
+                if (!isset($this->items[$this->itemIndex])) {
+                    $this->items = null;
+                }
+
+                return;
             }
 
-            return;
-        }
+            $this->items = null;
 
-        $this->items = null;
+            if ($this->isLastBatch) {
+                $this->isFinished = true;
 
-        if ($this->isLastBatch) {
-            $this->isFinished = true;
+                return;
+            }
+
+            $taskResult = FeatureExecutor::next(
+                taskKey: $this->taskKey,
+            );
+
+            $this->setTaskResult($taskResult);
         }
     }
 
@@ -129,7 +141,7 @@ class IteratorResult implements Iterator
         $this->currentKey   = null;
         $this->currentValue = null;
         $this->isLastBatch  = false;
-        $this->isFinished   = false;
+        $this->isFinished   = true;
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SConcur\Features\SocketClient;
 
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\SocketClient\SocketClientConnectException;
 use SConcur\Exceptions\UnexpectedResponseFormatException;
 use SConcur\Features\FeatureExecutor;
@@ -48,6 +49,8 @@ readonly class SocketClient
                     ),
                 ),
             );
+        } catch (FlowStoppedException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             throw new SocketClientConnectException(
                 message: "Failed to connect to $address: " . $exception->getMessage(),

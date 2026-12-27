@@ -604,22 +604,36 @@ impl Channels {
             BasicQosOptions { global: false },
         );
 
+        let close_cleanup_timeout = Duration::from_secs(2);
+
         match tokio::time::timeout(timeout, qos).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                let _ = channel.close(200, "sconcur".into()).await;
+                let _ = tokio::time::timeout(
+                    close_cleanup_timeout,
+                    channel.close(200, "sconcur".into()),
+                )
+                .await;
 
                 return Err(CommandError::Driver(error));
             }
             Err(_) => {
-                let _ = channel.close(200, "sconcur".into()).await;
+                let _ = tokio::time::timeout(
+                    close_cleanup_timeout,
+                    channel.close(200, "sconcur".into()),
+                )
+                .await;
 
                 return Err(CommandError::CommandTimeout);
             }
         }
 
         if handle.is_released() {
-            let _ = channel.close(200, "sconcur".into()).await;
+            let _ = tokio::time::timeout(
+                close_cleanup_timeout,
+                channel.close(200, "sconcur".into()),
+            )
+            .await;
 
             return Err(CommandError::ChannelGone);
         }
