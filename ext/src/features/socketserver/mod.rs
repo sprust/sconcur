@@ -240,6 +240,9 @@ impl Config {
     }
 }
 
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+
 async fn accept_loop(
     mut listener: Listener,
     message: Arc<Message>,
@@ -254,7 +257,25 @@ async fn accept_loop(
         None
     };
 
+    let max_connections = if config.max_concurrency > 0 {
+        (config.max_concurrency as usize).saturating_mul(2).clamp(256, 8192)
+    } else {
+        DEFAULT_MAX_CONNECTIONS
+    };
+    let connection_permits = Arc::new(Semaphore::new(max_connections));
+
     loop {
+        let conn_permit = tokio::select! {
+            biased;
+
+            _ = flow_ctx.cancelled() => return,
+            _ = stop_accepting.cancelled() => return,
+            permit = connection_permits.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
+        };
+
         let accepted = tokio::select! {
             biased;
 
@@ -264,6 +285,12 @@ async fn accept_loop(
         };
 
         let Ok((stream, remote_addr)) = accepted else {
+            drop(conn_permit);
+            tokio::select! {
+                _ = flow_ctx.cancelled() => return,
+                _ = stop_accepting.cancelled() => return,
+                _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+            }
             continue;
         };
 
@@ -276,13 +303,18 @@ async fn accept_loop(
         let slots = slots.clone();
 
         tokio::spawn(async move {
+            let _conn_permit = conn_permit;
+
             // The concurrency cap is taken before anything else the connection
             // costs, so a capped server queues connections rather than buffering
             // their state.
             let _permit = match &slots {
-                Some(slots) => match slots.clone().acquire_owned().await {
-                    Ok(permit) => Some(permit),
-                    Err(_) => return,
+                Some(slots) => tokio::select! {
+                    _ = flow_ctx.cancelled() => return,
+                    permit = slots.clone().acquire_owned() => match permit {
+                        Ok(permit) => Some(permit),
+                        Err(_) => return,
+                    },
                 },
                 None => None,
             };

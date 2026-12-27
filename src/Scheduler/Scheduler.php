@@ -1232,6 +1232,8 @@ class Scheduler
                     // The unwinding handler may surface an exception (or fiber switching
                     // may be forbidden in a fatal-error shutdown); it must not stop the
                     // remaining coroutines.
+                } finally {
+                    State::clearSuspending();
                 }
             }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SConcur\Features\Socket\Dto;
 
 use RuntimeException;
+use SConcur\Exceptions\FlowStoppedException;
 use SConcur\Exceptions\TaskErrorException;
 use SConcur\Exceptions\TaskExecutionException;
 use SConcur\Features\FeatureExecutor;
@@ -117,6 +118,8 @@ abstract class AbstractConnection
         if (FeatureExecutor::canAwait()) {
             try {
                 FeatureExecutor::exec(payload: $this->closePayload());
+            } catch (FlowStoppedException $exception) {
+                throw $exception;
             } catch (Throwable) {
                 // The connection is already gone — nothing to close.
             }

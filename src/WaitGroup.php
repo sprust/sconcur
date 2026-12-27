@@ -296,6 +296,8 @@ class WaitGroup
             } catch (Throwable) {
                 // The unwinding callback may surface an exception; it must not
                 // prevent stopping the remaining coroutines or the flow.
+            } finally {
+                State::clearSuspending();
             }
         }
 

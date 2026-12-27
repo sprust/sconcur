@@ -96,11 +96,13 @@ readonly class FeatureExecutor
     {
         $currentFlow = State::getCurrentFlow();
 
-        if (!$currentFlow->isAsync) {
+        if (!$currentFlow->isAsync || !static::canAwait()) {
             try {
                 // Detached push (empty flow key): no flow is created on the extension side and
                 // no result will ever come — same contract as the
-                // async path below, minus the fiber.
+                // async path below, minus the fiber. Also used when a fiber has
+                // already been detached during unwind/shutdown (canAwait() === false)
+                // so finally-block teardown never parks in Fiber::suspend() forever.
                 Extension::get()->push(
                     flowKey: '',
                     payload: $payload,

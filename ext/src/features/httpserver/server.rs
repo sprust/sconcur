@@ -187,8 +187,18 @@ pub struct ServerTimeouts {
     pub idle: Option<Duration>,
 }
 
-/// Wraps an async socket to enforce a per-write stall timeout without touching
-/// reads (header and body reads have their own deadlines).
+/// Backoff on transient accept() errors (such as EMFILE/ENFILE) so a saturated
+/// single-worker Tokio runtime does not livelock at 100% CPU.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+
+/// Default upper bound on concurrent live TCP connections when maxConcurrency
+/// is uncapped (0), protecting the process against FD/memory exhaustion.
+const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+
+/// Wraps an async socket to enforce a write deadline per response flush without
+/// touching reads (header and body reads have their own deadlines). The timer
+/// starts on the first write and clears only when `poll_flush` completes, so a
+/// slow-reading peer accepting 1 byte per tick cannot reset the clock forever.
 struct WriteTimeoutStream<S> {
     inner: S,
     write_timeout: Option<Duration>,
@@ -204,14 +214,20 @@ impl<S> WriteTimeoutStream<S> {
         }
     }
 
+    fn arm_write_deadline(&mut self) {
+        if let Some(timeout) = self.write_timeout
+            && self.write_sleep.is_none()
+        {
+            self.write_sleep = Some(Box::pin(tokio::time::sleep(timeout)));
+        }
+    }
+
     fn poll_write_deadline(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let Some(timeout) = self.write_timeout else {
+        self.arm_write_deadline();
+
+        let Some(sleep) = self.write_sleep.as_mut() else {
             return Poll::Pending;
         };
-
-        let sleep = self
-            .write_sleep
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
 
         match sleep.as_mut().poll(cx) {
             Poll::Ready(()) => {
@@ -242,16 +258,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteTimeoutStream<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match Pin::new(&mut self.inner).poll_write(cx, buf) {
-            Poll::Ready(result) => {
-                self.write_sleep = None;
-                Poll::Ready(result)
-            }
-            Poll::Pending => match self.poll_write_deadline(cx) {
-                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-                _ => Poll::Pending,
-            },
+        self.arm_write_deadline();
+
+        if let Poll::Ready(Err(error)) = self.poll_write_deadline(cx) {
+            return Poll::Ready(Err(error));
         }
+
+        Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -353,7 +366,25 @@ pub async fn accept_loop(
         force_close,
     };
 
+    let max_connections = if max_concurrency > 0 {
+        (max_concurrency as usize).saturating_mul(4).clamp(1024, 8192)
+    } else {
+        DEFAULT_MAX_CONNECTIONS
+    };
+    let connection_permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
+
     loop {
+        let conn_permit = tokio::select! {
+            biased;
+
+            _ = flow_ctx.cancelled() => break,
+            _ = stop_accepting.cancelled() => break,
+            permit = connection_permits.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
+
         let accepted = tokio::select! {
             biased;
 
@@ -363,12 +394,22 @@ pub async fn accept_loop(
         };
 
         let Ok((stream, remote_addr)) = accepted else {
-            // A transient accept error must not kill the listener; a fatal one
-            // ends it on the next iteration through the cancelled branch.
+            drop(conn_permit);
+            // Back off on transient accept errors (EMFILE/ENFILE) so we do not
+            // spin at 100% CPU on the single runtime worker thread.
+            tokio::select! {
+                _ = flow_ctx.cancelled() => break,
+                _ = stop_accepting.cancelled() => break,
+                _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+            }
             continue;
         };
 
-        connections.spawn(serve_connection(context.clone(), stream, remote_addr));
+        let context = context.clone();
+        connections.spawn(async move {
+            let _conn_permit = conn_permit;
+            serve_connection(context, stream, remote_addr).await;
+        });
     }
 
     // A stop, not the flow going away: the clients waiting in the socket's queue are
@@ -409,15 +450,41 @@ async fn serve_connection(context: ConnectionContext, stream: tokio::net::TcpStr
 
         async move {
             seen.store(true, Ordering::Release);
+
+            // Acquire the concurrency slot before marking the connection active
+            // (so queued connections still respect shutdown/timeout bounds).
+            let _permit = match &context.slots {
+                Some(slots) => {
+                    let acquired = tokio::select! {
+                        _ = context.force_close.cancelled() => None,
+                        outcome = tokio::time::timeout(
+                            context.handler_timeout,
+                            slots.clone().acquire_owned(),
+                        ) => outcome.ok().and_then(Result::ok),
+                    };
+
+                    let Some(permit) = acquired else {
+                        let mut response = text_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Service Unavailable",
+                        );
+                        response.headers_mut().insert(
+                            hyper::header::CONNECTION,
+                            hyper::header::HeaderValue::from_static("close"),
+                        );
+
+                        return Ok::<_, std::convert::Infallible>(response);
+                    };
+
+                    Some(permit)
+                }
+                None => None,
+            };
+
             active.fetch_add(1, Ordering::AcqRel);
             notify.notify_one();
 
             let _active_guard = ActiveRequestGuard { active, notify };
-
-            let _permit = match &context.slots {
-                Some(slots) => slots.clone().acquire_owned().await.ok(),
-                None => None,
-            };
 
             let mut response = serve_request(
                 context.registries,
@@ -729,21 +796,24 @@ async fn serve_request(
     let log_method = event.method.clone();
     let log_path = event.path.clone();
 
-    let response = if requests.send(event).await.is_err() {
-        text_response(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
-    } else {
-        match tokio::time::timeout(handler_timeout, writes_rx.recv()).await {
-            Ok(Some(command)) if command.kind == WriteKind::Head => {
-                // A streamed response: the head goes out now and the body is
-                // fed by the chunks that follow. The guard moves into the body,
-                // so the registration lives exactly as long as the stream.
-                stream_response(command, writes_rx, pending_guard, deadline)
+    let response = match tokio::time::timeout(handler_timeout, requests.send(event)).await {
+        Ok(Ok(())) => {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match tokio::time::timeout(remaining, writes_rx.recv()).await {
+                Ok(Some(command)) if command.kind == WriteKind::Head => {
+                    // A streamed response: the head goes out now and the body is
+                    // fed by the chunks that follow. The guard moves into the body,
+                    // so the registration lives exactly as long as the stream.
+                    stream_response(command, writes_rx, pending_guard, deadline)
+                }
+                Ok(Some(command)) => build_response(command),
+                // The handler never answered, or the request was dropped without
+                // one. The guard releases the registration either way.
+                _ => text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout"),
             }
-            Ok(Some(command)) => build_response(command),
-            // The handler never answered, or the request was dropped without
-            // one. The guard releases the registration either way.
-            _ => text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout"),
         }
+        Ok(Err(_)) => text_response(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
+        Err(_) => text_response(StatusCode::GATEWAY_TIMEOUT, "Gateway Timeout"),
     };
 
     crate::logger::access(access_line(
@@ -805,11 +875,16 @@ fn stream_response(
         },
     ));
 
-    let _ = head.done.send(Ok(()));
-
-    builder
-        .body(BodyExt::boxed(body))
-        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))
+    match builder.body(BodyExt::boxed(body)) {
+        Ok(response) => {
+            let _ = head.done.send(Ok(()));
+            response
+        }
+        Err(error) => {
+            let _ = head.done.send(Err(error.to_string()));
+            text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
+    }
 }
 
 fn build_response(command: WriteCommand) -> Response<ResponseBody> {
@@ -841,9 +916,16 @@ fn build_response(command: WriteCommand) -> Response<ResponseBody> {
 
     let body = BodyExt::boxed(Full::new(Bytes::from(command.body)));
 
-    builder
-        .body(body)
-        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))
+    match builder.body(body) {
+        Ok(response) => {
+            let _ = command.done.send(Ok(()));
+            response
+        }
+        Err(error) => {
+            let _ = command.done.send(Err(error.to_string()));
+            text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

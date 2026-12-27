@@ -238,6 +238,7 @@ async fn handle_connect(task: &Task, params: &Value) {
         writer.clone(),
         messages_tx,
         params.read_timeout_ms.max(0),
+        write_timeout,
         pending.clone(),
     );
 
@@ -359,6 +360,7 @@ fn spawn_read_loop(
     writer: Arc<tokio::sync::Mutex<ClientWriter>>,
     messages: mpsc::Sender<InboundMessage>,
     idle_timeout_ms: i64,
+    write_timeout: Duration,
     pending: Arc<PendingConnection>,
 ) {
     tokio::spawn(async move {
@@ -376,7 +378,21 @@ fn spawn_read_loop(
                 Payload::Owned(frame.payload.to_vec()),
             );
 
-            async move { writer.lock().await.write_frame(frame).await }
+            async move {
+                match tokio::time::timeout(write_timeout, async {
+                    writer.lock().await.write_frame(frame).await
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(fastwebsockets::WebSocketError::IoError(
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "ws obligated write timeout",
+                        ),
+                    )),
+                }
+            }
         };
 
         loop {
@@ -427,8 +443,10 @@ fn spawn_read_loop(
             }
         }
 
-        // The input is over: release a handler parked on read().
+        // The input is over: release a handler parked on read() and end
+        // write_loop so a closed peer never leaks the writer task.
         pending.drain.cancel();
+        pending.closed.cancel();
     });
 }
 

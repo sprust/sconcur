@@ -387,10 +387,6 @@ fn respond_detached(task: &Task) -> Option<Result> {
         ));
     };
 
-    if matches!(kind, WriteKind::Full | WriteKind::End) {
-        registries().forget(&payload.request_id);
-    }
-
     let (done, _) = tokio::sync::oneshot::channel();
 
     let sent = writer.try_send(WriteCommand {
@@ -400,6 +396,14 @@ fn respond_detached(task: &Task) -> Option<Result> {
         headers: payload.headers,
         done,
     });
+
+    // Only remove from pending_requests once accepted or closed; on Full the
+    // channel is still live and a follow-up/timeout still owns the entry.
+    if matches!(kind, WriteKind::Full | WriteKind::End)
+        && !matches!(sent, Err(tokio::sync::mpsc::error::TrySendError::Full(_)))
+    {
+        registries().forget(&payload.request_id);
+    }
 
     if payload.no_result {
         return None;

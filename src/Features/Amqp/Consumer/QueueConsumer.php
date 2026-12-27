@@ -574,6 +574,8 @@ class QueueConsumer
         if ($onError !== null) {
             try {
                 $onError($exception, $delivery);
+            } catch (FlowStoppedException $stopped) {
+                throw $stopped;
             } catch (Throwable $hookException) {
                 static::logServerEvent(sprintf(
                     'consumer: onError hook failed on %s: %s: %s',

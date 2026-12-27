@@ -306,12 +306,22 @@ readonly class HttpServer
         // (the groupless spawn drops it), so awaiting the result only cost a
         // park/wake round-trip per request.
         if ($body->getSize() !== null) {
+            try {
+                $bodyContent = $body->__toString();
+            } catch (FlowStoppedException $exception) {
+                throw $exception;
+            } catch (Throwable $exception) {
+                $fallback    = self::handleError($onError, $responseFactory, $exception, $request);
+                $response    = $fallback;
+                $bodyContent = $fallback->getBody()->__toString();
+            }
+
             FeatureExecutor::execNoResult(
                 payload: RespondPayload::full(
                     requestId: $requestId,
                     status: $response->getStatusCode(),
                     headers: $response->getHeaders(),
-                    body: (string) $body,
+                    body: $bodyContent,
                 ),
             );
         } else {
@@ -582,6 +592,8 @@ readonly class HttpServer
                 if ($custom instanceof ResponseInterface) {
                     return $custom;
                 }
+            } catch (FlowStoppedException $stopped) {
+                throw $stopped;
             } catch (Throwable) {
                 // The error hook itself failed: still answer the client with a 500.
             }
@@ -628,6 +640,8 @@ readonly class HttpServer
 
         try {
             $onError($exception, $request);
+        } catch (FlowStoppedException $stopped) {
+            throw $stopped;
         } catch (Throwable) {
             // Observability only: a failing hook must not break stream teardown.
         }
