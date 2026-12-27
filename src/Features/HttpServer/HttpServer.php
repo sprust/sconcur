@@ -380,7 +380,7 @@ readonly class HttpServer
                         payload: RespondPayload::end($requestId),
                     );
                 } else {
-                    FeatureExecutor::execNoResult(
+                    FeatureExecutor::execDetached(
                         payload: RespondPayload::end($requestId),
                     );
                 }

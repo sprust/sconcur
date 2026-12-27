@@ -359,6 +359,8 @@ class PgsqlErrorTest extends BaseTestCase
             }
         }
 
+        unset($result);
+
         $rows = $connection->fetchAll(
             sql: "SELECT count(*) AS leaked FROM pg_prepared_statements WHERE name LIKE 'sconcur_%'",
         );
