@@ -110,7 +110,7 @@ The `WsServer` constructor; the PHP defaults mirror the extension's.
 | Parameter | Default | Purpose |
 | --- | --- | --- |
 | `address` | `0.0.0.0:9200` | listener address `host:port`, bound with `SO_REUSEPORT` — see [scaling across cores](http-server.md#scaling-across-cores-so_reuseport) |
-| `handshakeTimeoutMs` | `10000` | accepted and not applied |
+| `handshakeTimeoutMs` | `10000` | max time to read the HTTP upgrade request headers and acquire a concurrency slot (`0` — default `10000` ms) |
 | `idleTimeoutMs` | `0` (off) | idle timeout between inbound frames — data messages and the client's pongs, so a client that answers the keepalive ping stays connected |
 | `writeTimeoutMs` | `30000` | max time to send one message (and one ping) |
 | `pingIntervalMs` | `30000` | server keepalive ping cadence (`0` — off) |
@@ -120,7 +120,7 @@ The `WsServer` constructor; the PHP defaults mirror the extension's.
 | `maxConnections` | `0` (no limit) | stop the server after N served connections (a leak guard); spread under the master, see [restart policy](worker-master.md#restart-policy-and-maxrequests) |
 | `shutdownTimeoutMs` | `10000` | accepted and not applied: finishing the connections already accepted is bounded by the grace period below, not by a clock of its own |
 | `path` | `/` | the path on which the upgrade is accepted (empty string — any path); another path → `404` |
-| `allowedOrigins` | `[]` | hosts the `Origin` header may name, port included, compared ignoring case; `*` — any (empty — the check is skipped; a request without `Origin` always passes) |
+| `allowedOrigins` | `[]` | allowed `Origin` values: either a full origin with scheme (`https://example.com`) or a host[:port] pattern, compared ignoring case; `*` — any (empty — the check is skipped; a request without `Origin` always passes) |
 | `subprotocols` | `[]` | negotiable WebSocket subprotocols; the first one in this list that the client offers wins |
 | `onError` | `null` | handler-error hook |
 | `masterPid` | `null` | orphan check: `null` — the master that forked this worker (`WorkerContext`), or none outside one |

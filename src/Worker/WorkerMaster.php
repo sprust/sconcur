@@ -231,6 +231,10 @@ class WorkerMaster
         try {
             $restoreSignals = $this->installSignalHandlers();
 
+            // Bring up the telemetry plane before building pools so workers only
+            // receive SCONCUR_TELEMETRY_SOCKET when the collector/panel bound.
+            $this->startTelemetry();
+
             $this->buildPools();
 
             $this->logger->master(
@@ -244,10 +248,6 @@ class WorkerMaster
             );
 
             $this->writeState();
-
-            // Bring up the telemetry plane before the workers so the collector socket
-            // exists when they first try to push.
-            $this->startTelemetry();
 
             foreach ($this->pools as $pool) {
                 $pool->spawnAll();
@@ -460,7 +460,28 @@ class WorkerMaster
 
         foreach ($this->pools as $pool) {
             $pool->signalAll(ProcessSignalEnum::Kill);
-            $pool->reapAndLog(stopping: true);
+        }
+
+        // Poll briefly after SIGKILL so killed workers are reaped (preventing
+        // zombies and closing their pipe FDs) before returning.
+        $killDeadlineNs = hrtime(true) + 1_000_000_000;
+
+        while (hrtime(true) < $killDeadlineNs) {
+            $allEmpty = true;
+
+            foreach ($this->pools as $pool) {
+                $pool->reapAndLog(stopping: true);
+
+                if (!$pool->allSlotsEmpty()) {
+                    $allEmpty = false;
+                }
+            }
+
+            if ($allEmpty) {
+                return;
+            }
+
+            usleep(20_000);
         }
     }
 
@@ -644,10 +665,15 @@ class WorkerMaster
      */
     protected function telemetrySocket(): string
     {
-        if ($this->panelPort <= 0 || $this->adminToken === '') {
+        if ($this->telemetry === null || !$this->telemetry->isEnabled()) {
             return '';
         }
 
+        return $this->telemetrySocketPath();
+    }
+
+    protected function telemetrySocketPath(): string
+    {
         return $this->runtimeDir . '/' . $this->name . '.telemetry.sock';
     }
 
@@ -665,7 +691,7 @@ class WorkerMaster
         $logger = $this->logger;
 
         $this->telemetry = new TelemetryRuntime(
-            socketPath: $this->telemetrySocket(),
+            socketPath: $this->telemetrySocketPath(),
             panelPort: $this->panelPort,
             adminToken: $this->adminToken,
             name: $this->name,
@@ -681,9 +707,15 @@ class WorkerMaster
 
         $this->telemetry->start();
 
+        if (!$this->telemetry->isEnabled()) {
+            $this->telemetry = null;
+
+            return;
+        }
+
         $this->logger->master(
             level: MasterLogger::INFO,
-            message: sprintf('telemetry enabled (panel :%d)', $this->panelPort),
+            message: sprintf('telemetry enabled (panel %s:%d)', $this->panelHost, $this->panelPort),
         );
     }
 

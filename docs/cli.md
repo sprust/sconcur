@@ -78,9 +78,13 @@ COPY composer.lock ./
 
 RUN set -eux; \
     version="$(jq -r '.packages[] | select(.name=="sconcur/sconcur") | .version' composer.lock | sed 's/^v//')"; \
-    curl -fSL --connect-timeout 10 --retry 3 -4 \
-      "https://github.com/sprust/sconcur/releases/download/v${version}/sconcur.so" \
-      -o "$(php-config --extension-dir)/sconcur.so"; \
+    base="https://github.com/sprust/sconcur/releases/download/v${version}"; \
+    ext_dir="$(php-config --extension-dir)"; \
+    curl -fSL --connect-timeout 10 --retry 3 -4 "${base}/sconcur.so" -o /tmp/sconcur.so; \
+    curl -fSL --connect-timeout 10 --retry 3 -4 "${base}/sconcur.so.sha256" -o /tmp/sconcur.so.sha256; \
+    (cd /tmp && sha256sum -c sconcur.so.sha256); \
+    install -m 0644 /tmp/sconcur.so "${ext_dir}/sconcur.so"; \
+    rm -f /tmp/sconcur.so /tmp/sconcur.so.sha256; \
     echo "extension=sconcur.so" > /usr/local/etc/php/conf.d/docker-php-ext-sconcur.ini
 ```
 

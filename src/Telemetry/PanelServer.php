@@ -94,7 +94,9 @@ class PanelServer
      */
     public function start(): bool
     {
-        $bindHost = str_contains($this->host, ':') ? '[' . $this->host . ']' : $this->host;
+        $bindHost = str_contains($this->host, ':') && !str_starts_with($this->host, '[')
+            ? '[' . $this->host . ']'
+            : $this->host;
         $listener = @stream_socket_server('tcp://' . $bindHost . ':' . $this->port, $errno, $errstr);
 
         if ($listener === false) {
@@ -427,7 +429,7 @@ class PanelServer
         $authorization = $this->header($headerLines, 'authorization');
         $provided      = '';
 
-        if (str_starts_with($authorization, 'Bearer ')) {
+        if (stripos($authorization, 'Bearer ') === 0) {
             $provided = substr($authorization, strlen('Bearer '));
         } elseif ($query !== '') {
             parse_str($query, $params);
@@ -461,6 +463,8 @@ class PanelServer
             "HTTP/1.1 200 OK\r\n"
             . "Content-Type: text/event-stream\r\n"
             . "Cache-Control: no-cache\r\n"
+            . "Referrer-Policy: no-referrer\r\n"
+            . "X-Content-Type-Options: nosniff\r\n"
             . "Connection: keep-alive\r\n"
             . "\r\n",
         );
@@ -484,6 +488,8 @@ class PanelServer
             . 'Content-Length: ' . strlen($body) . "\r\n"
             . "Cache-Control: no-store\r\n"
             . "Referrer-Policy: no-referrer\r\n"
+            . "X-Content-Type-Options: nosniff\r\n"
+            . "X-Frame-Options: DENY\r\n"
             . "Connection: close\r\n"
             . "\r\n"
             . $body;

@@ -195,6 +195,7 @@ $master = new WorkerMaster(
 | `rotateDays` | `3` | Сколько дней хранить файлы логов, включая файлы access-строк; `0` — хранить все. |
 | `logTo` | `LogTarget::File` | `File` \| `Stdout` \| `Both` (для `docker logs` — `Stdout`/`Both`). |
 | `panelPort` | `0` (выкл.) | Порт встроенной [панели телеметрии](admin-stats.ru.md); нужен `adminToken`. |
+| `panelHost` | `127.0.0.1` | Адрес привязки встроенной панели телеметрии (по умолчанию `127.0.0.1`; `0.0.0.0` указывайте явно только в доверенной сети или за TLS). |
 | `adminToken` | пусто (выкл.) | Bearer-токен панели; нужен `panelPort`. |
 | `onWatchdogEvent` | `null` | Вызывается, когда [watchdog](#зависший-воркер) что-то делает с воркером. |
 

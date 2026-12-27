@@ -135,8 +135,8 @@ $response = $client->sendRequest(
 |---|---|---|
 | `requestTimeoutMs` | `30000` | Full request deadline (connect + send + reading the whole body), a hard limit enforced inside the extension. `0` — off (not recommended). |
 | `connectTimeoutMs` | `10000` | Connection establishment limit, TLS handshake included. |
-| `responseHeaderTimeoutMs` | `15000` | Limit waiting for status + headers. Not applied with `streamRequestBody: true` or in `download()`. |
-| `maxResponseBody` | `0` (unlimited) | Response body cap in bytes. Crossing it fails the read that crosses it: `sendRequest()` throws `NetworkException` if that is the first chunk, a later `read()` throws otherwise. `download()` does not apply it. With `0`, watch for OOM. |
+| `responseHeaderTimeoutMs` | `15000` | Limit waiting for status + headers (applied to buffered requests and `download()`; not applied with `streamRequestBody: true`). |
+| `maxResponseBody` | `0` (unlimited) | Response body cap in bytes (applied to both `sendRequest()` and `download()`). Crossing it fails the read that crosses it: `sendRequest()` throws `NetworkException` if that is the first chunk, a later `read()` throws otherwise. With `0`, watch for OOM. |
 | `followRedirects` | `true` | Whether to follow 3xx redirects. |
 | `maxRedirects` | `10` | Redirect hop limit. |
 | `chunkSize` | `65536` | Granularity of reading the response body and sending the request body. |
@@ -194,12 +194,13 @@ exists; `Append` — create or append.
 Only a 2xx is written; the status is checked before the file is opened, so a
 non-2xx leaves it untouched. A non-2xx, transport or file error throws
 `SConcur\Exceptions\HttpClient\DownloadException` (`getStatusCode()` is the status
-for a non-2xx and `null` otherwise; the cause is in `getPrevious()`). A transfer
-that breaks off removes the partial file for `Replace`/`Create` and keeps it for
-`Append`, since an append cannot be rolled back. `filesizeBytes` does not depend
-on `Content-Length`. The whole download is bounded by `requestTimeoutMs` — raise it
-for large files; a stopped `WaitGroup` does not interrupt it, only that deadline
-does. `streamRequestBody` does not apply (the request body is buffered).
+for a non-2xx and `null` otherwise; the cause is in `getPrevious()`). A transfer that breaks off removes the partial file only when `download()` newly
+created it (`Create`, or `Replace` when the target did not previously exist); a
+pre-existing target in `Replace` and any target in `Append` are never unlinked.
+`filesizeBytes` does not depend on `Content-Length`. The whole download is bounded by `requestTimeoutMs` (raise it for large files),
+`responseHeaderTimeoutMs`, `maxResponseBody`, and flow cancellation
+(`WaitGroup::stop()`). `streamRequestBody` does not apply (the request body is
+buffered).
 
 ## Error handling (PSR-18)
 

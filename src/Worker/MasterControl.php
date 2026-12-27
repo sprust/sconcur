@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SConcur\Worker;
 
+use SConcur\Exceptions\Worker\InvalidConfigException;
 use SConcur\Exceptions\Worker\RuntimePathException;
 
 /**
@@ -24,6 +25,11 @@ class MasterControl
         protected string $runtimeDir,
         protected string $name = WorkerMaster::DEFAULT_NAME,
     ) {
+        if ($this->name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $this->name) !== 1 || str_contains($this->name, '..')) {
+            throw new InvalidConfigException(
+                message: 'Invalid master name: ' . $this->name,
+            );
+        }
     }
 
     /**

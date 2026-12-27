@@ -204,10 +204,13 @@ Everything else follows from that:
   concurrency *between* requests: the request ends when its work does, and the
   pools go with it, because releasing the extension at request shutdown closes
   them.
-- `pcntl_fork` is supported, including after the extension has run work. Only the
-  forking thread survives into the child, so the runtime it inherits has no
-  worker threads left; the extension notices and rebuilds it on the child's next
-  call. The parent is unaffected.
+- `pcntl_fork` is best called **before** the first asynchronous SConcur call
+  (the same rule `WorkerMaster` enforces). If a process does fork after the
+  extension has already started work, only the forking thread survives into the
+  child and the extension notices and rebuilds its Tokio runtime on the child's
+  next call, leaving the parent unaffected — however, POSIX-level `fork()` in a
+  multithreaded process is inherently fragile if another thread holds a libc
+  lock, so prefer forking before any async call.
 - NTS (non-thread-safe) only. A ZTS PHP refuses to load the NTS `.so` outright,
   and rebuilding it for ZTS would not help: the extension holds its state per
   process on the assumption that one PHP thread issues every call, while the PHP

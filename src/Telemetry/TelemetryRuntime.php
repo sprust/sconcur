@@ -143,7 +143,11 @@ class TelemetryRuntime
             return;
         }
 
-        $this->panel->sweepIdleClients(hrtime(true));
+        $nowNs      = hrtime(true);
+        $deadlineNs = $nowNs + max(0, $timeoutMicros) * 1_000;
+
+        $this->panel->sweepIdleClients($nowNs);
+        $this->collector->sweepIdleConnections($nowNs);
 
         $nowMs = (int) (microtime(true) * 1000);
 
@@ -159,37 +163,62 @@ class TelemetryRuntime
             $this->lastSsePushMs = $nowMs;
         }
 
-        $read  = $this->collector->readStreams() + $this->panel->readStreams();
-        $write = $this->panel->writeStreams();
+        // Spend the full tick budget servicing telemetry sockets so high-rate
+        // traffic cannot amplify WorkerMaster::supervise() passes, and sleep out
+        // remaining time if stream_select() fails (EINTR / FD_SETSIZE) instead
+        // of spinning at 100% CPU.
+        for ($iteration = 0; $iteration < 64; $iteration++) {
+            $remainingNs = $deadlineNs - hrtime(true);
 
-        if ($read === [] && $write === []) {
-            usleep($timeoutMicros);
-
-            return;
-        }
-
-        $except  = [];
-        $seconds = intdiv($timeoutMicros, 1_000_000);
-        $micros  = $timeoutMicros % 1_000_000;
-        $ready   = @stream_select($read, $write, $except, $seconds, $micros);
-
-        if ($ready === false || $ready === 0) {
-            return;
-        }
-
-        foreach ($read as $stream) {
-            $streamId = (int) $stream;
-
-            if ($this->collector->owns($streamId)) {
-                $this->collector->onReadable($stream);
-            } elseif ($this->panel->owns($streamId)) {
-                $this->panel->onReadable($stream);
+            if ($remainingNs <= 0 && $iteration > 0) {
+                return;
             }
-        }
 
-        foreach ($write as $stream) {
-            if ($this->panel->owns((int) $stream)) {
-                $this->panel->onWritable($stream);
+            $remainingMicros = max(0, intdiv($remainingNs, 1_000));
+            $read            = $this->collector->readStreams() + $this->panel->readStreams();
+            $write           = $this->panel->writeStreams();
+
+            if ($read === [] && $write === []) {
+                if ($remainingMicros > 0) {
+                    usleep($remainingMicros);
+                }
+
+                return;
+            }
+
+            $except  = [];
+            $seconds = intdiv($remainingMicros, 1_000_000);
+            $micros  = $remainingMicros % 1_000_000;
+            $ready   = @stream_select($read, $write, $except, $seconds, $micros);
+
+            if ($ready === false) {
+                $sleepMicros = min($remainingMicros, 10_000);
+
+                if ($sleepMicros > 0) {
+                    usleep($sleepMicros);
+                }
+
+                return;
+            }
+
+            if ($ready === 0) {
+                return;
+            }
+
+            foreach ($read as $stream) {
+                $streamId = (int) $stream;
+
+                if ($this->collector->owns($streamId)) {
+                    $this->collector->onReadable($stream);
+                } elseif ($this->panel->owns($streamId)) {
+                    $this->panel->onReadable($stream);
+                }
+            }
+
+            foreach ($write as $stream) {
+                if ($this->panel->owns((int) $stream)) {
+                    $this->panel->onWritable($stream);
+                }
             }
         }
     }

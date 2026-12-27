@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - '**.php'
+      - 'bin/**'
       - '**.rs'
       - 'ext/**'
       - 'composer.json'
@@ -25,7 +26,8 @@ on:
     # (e.g. docs-only) skips the whole workflow. Keep this list in sync with new
     # build inputs — an omitted path means no release on a real change.
     paths:
-      - '**.php'                        # src, tests, bin, config, cs-fixer.dist.php
+      - '**.php'                        # src, tests, config, cs-fixer.dist.php
+      - 'bin/**'                        # CLI scripts (no .php extension)
       - '**.rs'                         # the released core's sources
       - 'ext/**'                        # Cargo manifests, the PHP glue, headers, build scripts
       - 'composer.json'
@@ -39,7 +41,7 @@ on:
       - '.github/workflows/release.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,6 +51,8 @@ jobs:
   check-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'write' || 'read' }}
 
     # Every `make` target and every raw `docker compose` call below reads this, so the
     # whole job runs on the release overlay: `php` built from docker/release/Dockerfile

@@ -32,12 +32,20 @@ if (!$autoloaded) {
     $fail('could not locate Composer autoloader; run "composer install" first.');
 }
 
+foreach (array_slice($argv, 1) as $argument) {
+    if ($argument === '--help' || $argument === '-h') {
+        echo 'Usage: sconcur-load [--skip-checksum] <target-file-or-directory>', PHP_EOL;
+
+        exit(0);
+    }
+}
+
 // Prebuilt release binaries are compiled for Linux x86_64 NTS PHP 8.4.
 if (PHP_OS_FAMILY !== 'Linux') {
     $fail(sprintf('unsupported OS "%s": sconcur requires Linux.', PHP_OS_FAMILY));
 }
 
-if (PHP_ZTS !== 0) {
+if ((bool) PHP_ZTS) {
     $fail('unsupported PHP build: sconcur requires non-thread-safe (NTS) PHP.');
 }
 
@@ -64,9 +72,15 @@ foreach (array_slice($argv, 1) as $argument) {
         continue;
     }
 
-    if ($targetArgument === null) {
-        $targetArgument = $argument;
+    if (str_starts_with($argument, '-')) {
+        $fail(sprintf('unknown option "%s". Usage: sconcur-load [--skip-checksum] <target-file-or-directory>', $argument));
     }
+
+    if ($targetArgument !== null) {
+        $fail(sprintf('unexpected extra argument "%s".', $argument));
+    }
+
+    $targetArgument = $argument;
 }
 
 if ($targetArgument === null || $targetArgument === '') {
@@ -114,6 +128,11 @@ $context = stream_context_create(
             'ignore_errors'   => true,
             'user_agent'      => 'sconcur-load',
         ],
+        'ssl' => [
+            'verify_peer'       => true,
+            'verify_peer_name'  => true,
+            'allow_self_signed' => false,
+        ],
     ],
 );
 
@@ -134,7 +153,7 @@ if (!$skipChecksum) {
         }
     }
 
-    $checksumBody = stream_get_contents($checksumStream);
+    $checksumBody = stream_get_contents($checksumStream, 1024);
     fclose($checksumStream);
 
     if ($checksumStatus !== 200 || !is_string($checksumBody)) {
@@ -224,6 +243,21 @@ if ($expectedSha256 !== null) {
         ));
     }
 }
+
+// Preserve existing mode when replacing an installed extension, or default to
+// 0644 so installing as root under a strict umask (e.g. 0077) stays readable
+// by non-root PHP workers.
+$targetMode = 0o644;
+
+if (file_exists($targetPath)) {
+    $existingPerms = @fileperms($targetPath);
+
+    if (is_int($existingPerms)) {
+        $targetMode = $existingPerms & 0o777;
+    }
+}
+
+@chmod($temporaryPath, $targetMode);
 
 if (!@rename($temporaryPath, $targetPath)) {
     @unlink($temporaryPath);

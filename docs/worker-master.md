@@ -198,6 +198,7 @@ a ready timeout below its floor, two groups with one name, a master with no grou
 | `rotateDays` | `3` | How many days to keep log files, access-line files included; `0` keeps them all. |
 | `logTo` | `LogTarget::File` | `File` \| `Stdout` \| `Both` (for `docker logs` — `Stdout`/`Both`). |
 | `panelPort` | `0` (off) | Port of the built-in [telemetry panel](admin-stats.md); needs `adminToken`. |
+| `panelHost` | `127.0.0.1` | Bind host of the built-in telemetry panel (`127.0.0.1` by default; set `0.0.0.0` explicitly only on a trusted network or behind TLS). |
 | `adminToken` | empty (off) | Panel Bearer token; needs `panelPort`. |
 | `onWatchdogEvent` | `null` | Called when the [watchdog](#stuck-worker) acts on a worker. |
 

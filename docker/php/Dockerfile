@@ -24,8 +24,7 @@ RUN apt-get update && \
 
 RUN mkdir -p /.cache && chmod -R 777 /.cache
 
-RUN curl -sS https://getcomposer.org/installer  \
-    | php -- --install-dir=/usr/local/bin --filename=composer
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 # RoadRunner binary — the reference server for the honest native-driver
 # comparison (tests/servers/roadrunner, docs/benchmarks.ru.md). Pinned to the
