@@ -135,13 +135,14 @@ fn literal(binding: &Binding, index: usize) -> Result<String, String> {
 }
 
 /// Wraps a value in a dollar quoted literal, choosing a tag `$sc...$` strictly
-/// longer than any `$sc+$` run present in `text` in a single O(N) pass.
+/// longer than any `$sc+$` (or trailing `$sc+` that would abut the closing `$`)
+/// present in `text` in a single O(N) pass.
 fn dollar_quote(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut max_c_run: usize = 0;
     let mut index: usize = 0;
 
-    while index + 3 < bytes.len() {
+    while index + 2 < bytes.len() {
         if bytes[index] == b'$' && bytes[index + 1] == b's' && bytes[index + 2] == b'c' {
             let mut run = 1;
             let mut cursor = index + 3;
@@ -151,14 +152,10 @@ fn dollar_quote(text: &str) -> String {
                 cursor += 1;
             }
 
-            if cursor < bytes.len() && bytes[cursor] == b'$' {
+            if cursor == bytes.len() || bytes[cursor] == b'$' {
                 if run > max_c_run {
                     max_c_run = run;
                 }
-
-                index = cursor;
-
-                continue;
             }
 
             index = cursor;
@@ -245,6 +242,32 @@ mod tests {
             rendered(&Binding::Text("$sc$$scc$".into())),
             "$sccc$$sc$$scc$$sccc$"
         );
+        // Trailing $sc+ without a closing $ would abut the closing delimiter's $.
+        assert_eq!(rendered(&Binding::Text("$sc".into())), "$scc$$sc$scc$");
+        assert_eq!(
+            rendered(&Binding::Text("hello$sc".into())),
+            "$scc$hello$sc$scc$"
+        );
+        assert_eq!(
+            rendered(&Binding::Text("$sc$$scc".into())),
+            "$sccc$$sc$$scc$sccc$"
+        );
+        assert_eq!(
+            rendered(&Binding::Text("$sc$sc".into())),
+            "$scc$$sc$sc$scc$"
+        );
+
+        for sample in ["$", "$s", "$sc", "foo$sc", "$sc$$scc", "$sc$sc", "$sccc"] {
+            let quoted = dollar_quote(sample);
+            let close_pos = quoted[1..].find('$').unwrap() + 1;
+            let delimiter = &quoted[..=close_pos];
+            assert!(quoted.ends_with(delimiter), "{quoted}");
+            assert_eq!(
+                quoted[delimiter.len()..].find(delimiter),
+                Some(sample.len()),
+                "premature closing delimiter for {sample:?}: {quoted}"
+            );
+        }
 
         // A NUL is refused with a message, not sent for the server to reject
         // with "invalid message format".

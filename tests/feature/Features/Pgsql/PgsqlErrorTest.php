@@ -302,6 +302,70 @@ class PgsqlErrorTest extends BaseTestCase
         self::assertSame([['a' => 1]], $rows);
     }
 
+    public function testTrailingDollarQuoteSuffixesRoundTripSafely(): void
+    {
+        foreach (['$sc', 'hello$sc', '$sc$$scc', '$sc$sc', '$sccc'] as $sample) {
+            $rows = $this->connection->fetchAll(
+                sql: 'SELECT $1::text AS val',
+                bindings: [$sample],
+            );
+
+            self::assertSame([['val' => $sample]], $rows);
+        }
+    }
+
+    public function testFailedRewindLeavesRowsResultInvalid(): void
+    {
+        $result = $this->connection->query(sql: 'SELECT * FROM totally_missing_table_for_rewind');
+
+        $exception = $this->catch(static function () use ($result): void {
+            $result->rewind();
+        });
+
+        self::assertNotNull($exception);
+        self::assertFalse($result->valid());
+
+        // Safe no-op when already invalid.
+        $result->next();
+
+        self::assertFalse($result->valid());
+    }
+
+    public function testEarlyBreakOnParameterizedQueryDoesNotLeakPreparedStatements(): void
+    {
+        $host     = $_ENV['POSTGRES_HOST'];
+        $port     = $_ENV['POSTGRES_PORT'];
+        $database = $_ENV['POSTGRES_DB'];
+        $user     = $_ENV['POSTGRES_USER'];
+        $password = $_ENV['POSTGRES_PASSWORD'];
+
+        $connection = new Connection(
+            dsn: "postgres://$user:$password@$host:$port/$database?sslmode=disable&application_name=sconcur_break_dealloc",
+            maxOpenConns: 1,
+            maxIdleConns: 1,
+        );
+
+        for ($index = 0; $index < 3; $index++) {
+            $result = $connection->query(
+                sql: 'SELECT g AS val FROM generate_series(1, $1::int) AS g',
+                bindings: [200],
+                batchSize: 5,
+            );
+
+            foreach ($result as $row) {
+                self::assertSame(1, $row['val']);
+
+                break;
+            }
+        }
+
+        $rows = $connection->fetchAll(
+            sql: "SELECT count(*) AS leaked FROM pg_prepared_statements WHERE name LIKE 'sconcur_%'",
+        );
+
+        self::assertSame([['leaked' => 0]], $rows);
+    }
+
     protected function catch(callable $callback): ?Throwable
     {
         try {

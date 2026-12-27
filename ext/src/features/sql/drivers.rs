@@ -10,7 +10,7 @@
 // it wants run, exactly as PDO does, and parameters travel as bindings beside it
 // rather than interpolated into it. The assertion states that; it does not make
 // anything safe that was not.
-use sqlx::{AssertSqlSafe, Column, Either, Executor, Row};
+use sqlx::{AssertSqlSafe, Column, Connection, Either, Executor, Row};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -299,7 +299,7 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                 }
             };
 
-            let mut connection = match pool.acquire().await {
+            let connection = match pool.acquire().await {
                 Ok(connection) => connection,
                 Err(error) => {
                     let _ = sender.send(RowMessage::Error(format!("query error: {error}"))).await;
@@ -307,6 +307,8 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                     return;
                 }
             };
+
+            let mut conn_guard = PgPreparedGuard::new(connection, prepared.name.is_some());
 
             // The simple protocol runs every statement the string holds, bindings or
             // not (they are literals by now), so the end of each one is watched
@@ -316,7 +318,8 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
             let mut deferred_error: Option<String> = None;
 
             {
-                let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())));
+                let mut stream = (&mut **conn_guard.connection_mut())
+                    .fetch_many(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())));
 
                 while let Some(item) = stream.next().await {
                     match item {
@@ -324,12 +327,14 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                         Ok(Either::Right(row)) => {
                             if result_set_ended {
                                 deferred_error = Some(MULTI_RESULT_SET.to_string());
+                                while stream.next().await.is_some() {}
 
                                 break;
                             }
 
                             if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
                                 deferred_error = Some(String::new());
+                                while stream.next().await.is_some() {}
 
                                 break;
                             }
@@ -352,9 +357,13 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                     // Run DEALLOCATE before sending RowMessage::Error so the caller
                     // cannot cancel/drop this task before session cleanup finishes.
                     let deallocate = format!("DEALLOCATE {name}");
-                    let _ = (&mut *connection)
+                    if (&mut **conn_guard.connection_mut())
                         .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
-                        .await;
+                        .await
+                        .is_ok()
+                    {
+                        conn_guard.mark_clean();
+                    }
                 }
 
                 if !error_text.is_empty() {
@@ -364,8 +373,54 @@ async fn pump(driver: Driver, sql: &str, bindings: &[Binding], sender: &mpsc::Se
                 return;
             }
 
+            conn_guard.mark_clean();
+
             if !sent_columns {
                 let _ = sender.send(RowMessage::Columns(Vec::new())).await;
+            }
+        }
+    }
+}
+
+/// Ensures a pooled PostgreSQL connection carrying a prepared statement is
+/// detached and closed (never returned to the pool with a leaked `sconcur_N`
+/// statement or unread wire rows) if the query/exec future is dropped mid-flight
+/// due to timeout, flow cancellation, or early cursor close.
+struct PgPreparedGuard {
+    connection: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+    needs_cleanup: bool,
+}
+
+impl PgPreparedGuard {
+    fn new(connection: sqlx::pool::PoolConnection<sqlx::Postgres>, needs_cleanup: bool) -> Self {
+        PgPreparedGuard {
+            connection: Some(connection),
+            needs_cleanup,
+        }
+    }
+
+    fn connection_mut(&mut self) -> &mut sqlx::pool::PoolConnection<sqlx::Postgres> {
+        self.connection.as_mut().expect("connection active until drop")
+    }
+
+    fn mark_clean(&mut self) {
+        self.needs_cleanup = false;
+    }
+}
+
+impl Drop for PgPreparedGuard {
+    fn drop(&mut self) {
+        if !self.needs_cleanup {
+            return;
+        }
+
+        if let Some(connection) = self.connection.take() {
+            let detached = connection.detach();
+
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = detached.close().await;
+                });
             }
         }
     }
@@ -474,6 +529,12 @@ async fn pump_transaction(
                 }
             };
 
+            // Record before awaiting so timeout/cancellation still leaves the
+            // statement queued for DEALLOCATE on transaction finalize.
+            if let Some(name) = &prepared.name {
+                pending_deallocate.push(name.clone());
+            }
+
             let mut deferred_error: Option<String> = None;
 
             {
@@ -487,12 +548,14 @@ async fn pump_transaction(
                         Ok(Either::Right(row)) => {
                             if result_set_ended {
                                 deferred_error = Some(MULTI_RESULT_SET.to_string());
+                                while stream.next().await.is_some() {}
 
                                 break;
                             }
 
                             if send_pg_row(&row, &mut sent_columns, sender).await.is_err() {
                                 deferred_error = Some(String::new());
+                                while stream.next().await.is_some() {}
 
                                 break;
                             }
@@ -509,15 +572,17 @@ async fn pump_transaction(
             }
 
             if let Some(error_text) = deferred_error {
-                if let Some(name) = prepared.name {
-                    pending_deallocate.push(name);
-                }
-
                 if !error_text.is_empty() {
                     let _ = sender.send(RowMessage::Error(error_text)).await;
                 }
 
                 return;
+            }
+
+            if let Some(name) = &prepared.name
+                && let Some(pos) = pending_deallocate.iter().rposition(|item| item == name)
+            {
+                pending_deallocate.remove(pos);
             }
         }
     }
@@ -549,20 +614,28 @@ pub async fn exec_on_pool(
         }
         Driver::Pgsql(pool) => {
             let prepared = pg_simple::statement(&sql, &bindings)?;
-            let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+            let connection = pool.acquire().await.map_err(|error| error.to_string())?;
+            let mut conn_guard = PgPreparedGuard::new(connection, prepared.name.is_some());
 
-            let outcome = (&mut *connection)
+            let outcome = (&mut **conn_guard.connection_mut())
                 .execute(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())))
                 .await;
 
             match outcome {
-                Ok(done) => Ok((done.rows_affected() as i64, 0)),
+                Ok(done) => {
+                    conn_guard.mark_clean();
+                    Ok((done.rows_affected() as i64, 0))
+                }
                 Err(error) => {
                     if let Some(name) = prepared.name {
                         let deallocate = format!("DEALLOCATE {name}");
-                        let _ = (&mut *connection)
+                        if (&mut **conn_guard.connection_mut())
                             .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
-                            .await;
+                            .await
+                            .is_ok()
+                        {
+                            conn_guard.mark_clean();
+                        }
                     }
 
                     Err(error.to_string())
@@ -604,19 +677,25 @@ pub async fn exec_on_transaction(
         } => {
             let prepared = pg_simple::statement(&sql, &bindings)?;
 
+            if let Some(name) = &prepared.name {
+                pending_deallocate.push(name.clone());
+            }
+
             let outcome = (&mut **connection)
                 .execute(sqlx::raw_sql(AssertSqlSafe(prepared.sql.as_str())))
                 .await;
 
             match outcome {
-                Ok(done) => Ok((done.rows_affected() as i64, 0)),
-                Err(error) => {
-                    if let Some(name) = prepared.name {
-                        pending_deallocate.push(name);
+                Ok(done) => {
+                    if let Some(name) = &prepared.name
+                        && let Some(pos) = pending_deallocate.iter().rposition(|item| item == name)
+                    {
+                        pending_deallocate.remove(pos);
                     }
 
-                    Err(error.to_string())
+                    Ok((done.rows_affected() as i64, 0))
                 }
+                Err(error) => Err(error.to_string()),
             }
         }
     }

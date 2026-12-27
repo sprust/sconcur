@@ -24,8 +24,8 @@ readonly class Client
         ?int $timeoutMs = null,
         ?int $serverSelectionTimeoutMs = null,
     ) {
-        $this->timeoutMs                = $timeoutMs ?: 30000;
-        $this->serverSelectionTimeoutMs = $serverSelectionTimeoutMs ?: 10000;
+        $this->timeoutMs                = $timeoutMs ?? 30000;
+        $this->serverSelectionTimeoutMs = $serverSelectionTimeoutMs ?? 10000;
 
         $this->connection = new Connection(
             uri: $this->uri,

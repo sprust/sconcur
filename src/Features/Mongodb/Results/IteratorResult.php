@@ -10,6 +10,7 @@ use SConcur\Features\FeatureExecutor;
 use SConcur\Features\Mongodb\Serialization\DocumentSerializer;
 use SConcur\State;
 use SConcur\Transport\PayloadInterface;
+use Throwable;
 
 /**
  * @implements Iterator<int, array<int|string, mixed>>
@@ -80,8 +81,6 @@ class IteratorResult implements Iterator
 
         $this->resetProperties();
 
-        $this->isFinished = false;
-
         $taskResult = FeatureExecutor::exec(
             payload: $this->payload,
         );
@@ -90,7 +89,15 @@ class IteratorResult implements Iterator
 
         $this->setTaskResult($taskResult);
 
-        $this->nextItem();
+        $this->isFinished = false;
+
+        try {
+            $this->nextItem();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
+
+            throw $exception;
+        }
     }
 
     protected function setTaskResult(TaskResultDto $taskResult): void

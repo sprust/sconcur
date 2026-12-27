@@ -10,6 +10,7 @@ use SConcur\Exceptions\UnexpectedResponseFormatException;
 use SConcur\Features\FeatureExecutor;
 use SConcur\State;
 use SConcur\Transport\PayloadInterface;
+use Throwable;
 
 /**
  * Streaming cursor over a SELECT result: each batch of rows is pulled from the extension side
@@ -87,8 +88,6 @@ class RowsResult implements Iterator
 
         $this->resetProperties();
 
-        $this->isFinished = false;
-
         $taskResult = FeatureExecutor::exec(
             payload: $this->payload,
         );
@@ -97,7 +96,15 @@ class RowsResult implements Iterator
 
         $this->setTaskResult($taskResult);
 
-        $this->nextItem();
+        $this->isFinished = false;
+
+        try {
+            $this->nextItem();
+        } catch (Throwable $exception) {
+            $this->isFinished = true;
+
+            throw $exception;
+        }
     }
 
     protected function setTaskResult(TaskResultDto $taskResult): void

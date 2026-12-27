@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sqlx::{AssertSqlSafe, Executor};
+use sqlx::{AssertSqlSafe, Connection, Executor};
 
 use crate::dto::{Message, Result, Value};
 use crate::helpers::calc_execution_ms;
@@ -71,39 +71,37 @@ impl TransactionSession {
                     mut connection,
                     pending_deallocate,
                 },
-                true,
+                commit,
             ) => {
+                let statement = if commit { "COMMIT" } else { "ROLLBACK" };
                 let result = (&mut *connection)
-                    .execute(sqlx::raw_sql(AssertSqlSafe("COMMIT")))
+                    .execute(sqlx::raw_sql(AssertSqlSafe(statement)))
                     .await
                     .map(|_| ());
 
+                let mut dirty = result.is_err();
+
                 for name in pending_deallocate {
                     let deallocate = format!("DEALLOCATE {name}");
-                    let _ = (&mut *connection)
+                    if (&mut *connection)
                         .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        dirty = true;
+                    }
                 }
 
-                result
-            }
-            (
-                TxHandle::Pgsql {
-                    mut connection,
-                    pending_deallocate,
-                },
-                false,
-            ) => {
-                let result = (&mut *connection)
-                    .execute(sqlx::raw_sql(AssertSqlSafe("ROLLBACK")))
-                    .await
-                    .map(|_| ());
-
-                for name in pending_deallocate {
-                    let deallocate = format!("DEALLOCATE {name}");
-                    let _ = (&mut *connection)
-                        .execute(sqlx::raw_sql(AssertSqlSafe(deallocate.as_str())))
-                        .await;
+                // If COMMIT/ROLLBACK or DEALLOCATE failed (e.g. a query inside the
+                // transaction was cancelled mid-stream), detach and close the
+                // connection rather than returning a poisoned session to the pool.
+                if dirty {
+                    let detached = connection.detach();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            let _ = detached.close().await;
+                        });
+                    }
                 }
 
                 result

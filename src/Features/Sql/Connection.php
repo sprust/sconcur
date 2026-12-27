@@ -45,10 +45,10 @@ abstract readonly class Connection
         // pool key, and the default costs nothing.
         $this->connection = new ConnectionDto(
             dsn: $dsn,
-            timeoutMs: $timeoutMs ?: 30000,
-            maxOpenConns: $maxOpenConns ?: 0,
-            maxIdleConns: $maxIdleConns ?: ($maxOpenConns ?: 0),
-            connMaxLifetimeMs: $connMaxLifetimeMs ?: 0,
+            timeoutMs: $timeoutMs ?? 30000,
+            maxOpenConns: $maxOpenConns ?? 0,
+            maxIdleConns: $maxIdleConns ?? ($maxOpenConns ?? 0),
+            connMaxLifetimeMs: $connMaxLifetimeMs ?? 0,
         );
     }
 
